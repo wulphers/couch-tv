@@ -77,9 +77,10 @@ def _file(folder, value):
 # What url(...) may hold: a file in the theme's own folder, a place in the page (#id, for an SVG
 # filter the page already has), or a small picture or font written into the stylesheet in base64.
 _CSS_FILE = r"(?:\./)?[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*){0,3}(?:\?[A-Za-z0-9._=&-]*)?(?:#[A-Za-z0-9_-]*)?"
-_CSS_URL = re.compile(r"\s*(?:\"(?P<a>[^\"]*)\"|'(?P<b>[^']*)'|(?P<c>[^\s\"'()]*))\s*\)")
 _CSS_OK = re.compile(_CSS_FILE + r"|#[A-Za-z0-9_-]+|data:(?:image|font|application)/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
 _CSS_ESCAPE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})[ \t\r\n\f]?|(\r\n|[\s\S]))")
+_CSS_SPACE = " \t\r\n\f"
+_CSS_CONTROL = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f]")
 
 
 def _css_unescape(text):
@@ -92,6 +93,28 @@ def _css_unescape(text):
     return _CSS_ESCAPE.sub(one, text)
 
 
+def _css_url_value(low, i):
+    """What one url( holds, from just after its bracket, or None when it is not a plain url(...).
+    Plain string searches, no pattern: each character is looked at a fixed number of times, so a
+    stylesheet written to be slow to check is not."""
+    n = len(low)
+    while i < n and low[i] in _CSS_SPACE:
+        i += 1
+    if i < n and low[i] in "\"'":
+        end = low.find(low[i], i + 1)
+        if end < 0:
+            return None
+        value, i = low[i + 1:end], end + 1
+    else:
+        start = i
+        while i < n and low[i] not in _CSS_SPACE and low[i] not in "\"'()":
+            i += 1
+        value = low[start:i]
+    while i < n and low[i] in _CSS_SPACE:
+        i += 1
+    return value if i < n and low[i] == ")" else None
+
+
 def css_problem(text):
     """Why a theme's stylesheet is not used, in words, or "" when it is fine.
 
@@ -99,24 +122,39 @@ def css_problem(text):
     would have the TV fetch it (telling whoever runs that address about this TV, and with the right
     selectors about what is on its screen), and would stop working with the internet off. This is a
     check of the whole text, on purpose: comments and quoted text count too, since working out what
-    a browser treats as a comment is exactly where a careful check goes wrong."""
+    a browser treats as a comment is exactly where a careful check goes wrong.
+
+    The text is the file read as UTF-8 (installed() refuses a file that is not). @charset and control
+    characters are refused so the TV's browser can not be told to read the same bytes another way."""
+    if _CSS_CONTROL.search(text):
+        return "it has control characters in it: a stylesheet is plain UTF-8 text"
     low = _css_unescape(text).lower()
+    if _CSS_CONTROL.search(low):
+        return "it has control characters in it: a stylesheet is plain UTF-8 text"
+    if "@charset" in low:
+        return "it uses @charset: a theme's stylesheet is always UTF-8"
     if "@import" in low:
         return "it uses @import: a theme is one stylesheet"
     for fn in ("image-set(", "src(", "image("):   # the functions that take an address as plain quoted text
         if fn in low:
             return "it uses " + fn + "...): name each picture with url(...)"
-    m = re.search(r"[a-z][a-z0-9+.-]*://[^\s\"')]{0,60}", low)
-    if m:
-        return "it names an outside address (" + m.group(0) + "): a theme keeps everything in its own folder, links in comments too"
-    if re.search(r"[\"']\s*//", low):
-        return "it names an outside address (//...): a theme keeps everything in its own folder"
-    for m in re.finditer(r"url\(", low):
-        arg = _CSS_URL.match(low, m.end())
-        value = next((g for g in arg.groups() if g is not None), "") if arg else None
-        if value is None or ".." in value or not _CSS_OK.fullmatch(value.strip()):
-            shown = low[m.start():m.start() + 70].replace("\n", " ")
-            return "url() may only name a file in the theme's own folder: " + shown
+    at = low.find("://")
+    if at >= 0:
+        shown = low[max(0, at - 12):at + 48].split()
+        return "it names an outside address (" + " ".join(shown)[:60] + "): a theme keeps everything in its own folder, links in comments too"
+    for quote in ("\"", "'"):
+        at = low.find(quote)
+        while at >= 0:
+            rest = low[at + 1:at + 66].lstrip(_CSS_SPACE)
+            if rest.startswith("//"):
+                return "it names an outside address (//...): a theme keeps everything in its own folder"
+            at = low.find(quote, at + 1)
+    at = low.find("url(")
+    while at >= 0:
+        value = _css_url_value(low, at + 4)
+        if value is None or ".." in value or not _CSS_OK.fullmatch(value):
+            return "url() may only name a file in the theme's own folder: " + low[at:at + 70].replace("\n", " ")
+        at = low.find("url(", at + 4)
     return ""
 
 
@@ -184,6 +222,23 @@ def _folders():
         return []
 
 
+def _read(theme_id, folder):
+    """(theme, "") for one theme folder, or (None, why not). The stylesheet is read as strict UTF-8:
+    a file in another encoding is an error here, not a second way to read it."""
+    if os.path.getsize(os.path.join(folder, "theme.json")) > MAX_JSON:
+        return None, "theme.json is too big"
+    with open(os.path.join(folder, "theme.json"), encoding="utf-8") as f:
+        raw = json.load(f)
+    theme = clean(theme_id, raw, folder)
+    if not theme:
+        return None, "no theme.css in it, or theme.json is not an object"
+    if os.path.getsize(os.path.join(folder, "theme.css")) > MAX_CSS:
+        return None, "theme.css is too big"
+    with open(os.path.join(folder, "theme.css"), encoding="utf-8", errors="strict", newline="") as f:
+        problem = css_problem(f.read())
+    return (None, "theme.css: " + problem) if problem else (theme, "")
+
+
 def installed():
     """The themes in tv-home/web/themes/, by name. Read again only when a theme.json or theme.css has changed."""
     names = _folders()
@@ -202,28 +257,13 @@ def installed():
     for n in names:
         folder = os.path.join(THEMES_DIR, n)
         try:
-            if os.path.getsize(os.path.join(folder, "theme.json")) > MAX_JSON:
-                raise ValueError("theme.json is too big")
-            with open(os.path.join(folder, "theme.json"), encoding="utf-8") as f:
-                raw = json.load(f)
-        except (OSError, ValueError) as e:
-            log.warning("themes: %s is left out: %s", n, e)
-            continue
-        theme = clean(n, raw, folder)
-        if not theme:
-            log.warning("themes: %s is left out: no theme.css in it, or theme.json is not an object", n)
-            continue
-        try:
-            if os.path.getsize(os.path.join(folder, "theme.css")) > MAX_CSS:
-                raise ValueError("theme.css is too big")
-            with open(os.path.join(folder, "theme.css"), encoding="utf-8") as f:
-                problem = css_problem(f.read())
-        except (OSError, ValueError) as e:
-            problem = str(e)
-        if problem:
-            log.warning("themes: %s is left out: theme.css: %s", n, problem)
-            continue
-        out.append(theme)
+            theme, problem = _read(n, folder)
+        except Exception as e:   # a file that can not be read, is not UTF-8, is nested too deep: this theme only
+            theme, problem = None, "%s: %s" % (type(e).__name__, e)
+        if theme:
+            out.append(theme)
+        else:
+            log.warning("themes: %s is left out: %s", n, problem)
     out.sort(key=lambda t: (t["name"].lower(), t["id"]))
     with _lock:
         _cache["sig"], _cache["list"] = sig, out
@@ -292,7 +332,11 @@ def register(app, bridge):
 
         def public(tv_id=None):
             out = upstream_public(tv_id)
-            out["themes"] = state()
+            try:
+                out["themes"] = state()
+            except Exception:   # whatever is wrong with a theme, the home still gets its config.js
+                log.exception("themes: could not be listed; the home starts without them")
+                out["themes"] = {"list": [], "default": "", "people": {}}
             return out
         public.with_themes = True
         cfg.public = public

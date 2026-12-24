@@ -10,7 +10,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -51,7 +54,20 @@ CSS_REFUSED = [
     ".a { background: url(a\"b) ; x: url(//e.example/x); }",   # a browser and a careless reader disagree on what is quoted here
     ".a { background: url(/* ) ; b: url(//e.example/x) ; c: url( */x.png); }",
     ".a { background: url(\\\\\\\\e.example/x); }",
+    "@charset \"utf-7\"; .a { color: red; }",                  # the TV's browser must read the same text we did
+    "@ch\\61rset \"utf-16\";",
+    ".a { color: red; }\x1b$)C",                                # ISO-2022 and friends switch encoding with ESC
+    ".a { color: red; }\x00",
 ]
+# written to be slow to check: each must still be answered at once
+CSS_SLOW = {
+    "a long run of letters": "a" * 900_000,
+    "url( and a long run of spaces": "url(" + " " * 900_000,
+    "url( many times": "url(x.png) " * 90_000,
+    "a quote that never closes": "url('" + "a" * 900_000,
+    "nothing but quotes": "'" * 450_000 + "\"" * 450_000,
+    "nothing but escapes": "\\41 " * 200_000,
+}
 
 
 def make(folder, theme_id, meta=None, css=".a { color: red; }", files=()):
@@ -75,6 +91,12 @@ class Stylesheet(unittest.TestCase):
     def test_anything_from_outside_is_refused(self):
         for css in CSS_REFUSED:
             self.assertTrue(themes.css_problem(css), css)
+
+    def test_a_stylesheet_written_to_be_slow_is_not(self):
+        for name, css in CSS_SLOW.items():
+            started = time.monotonic()
+            themes.css_problem(css)
+            self.assertLess(time.monotonic() - started, 5, name)
 
 
 class Folders(unittest.TestCase):
@@ -139,6 +161,18 @@ class Folders(unittest.TestCase):
         (d / "theme.css").write_text("@import 'x.css';  /* longer than before */", encoding="utf-8")
         with self.assertLogs("bridge", level="WARNING"):
             self.assertEqual(self.ids(), [])
+
+    def test_one_bad_theme_never_stops_the_others(self):
+        make(self.dir, "ember", {"name": "Ember"})
+        make(self.dir, "deep", "[" * 100_000 + "]" * 100_000)          # nested too deep to read
+        make(self.dir, "latin", {"name": "x"}, css=None)
+        (Path(self.dir) / "latin" / "theme.css").write_bytes(b".a { content: \"caf\xe9\"; }")   # not UTF-8
+        make(self.dir, "wide", {"name": "x"}, css=None)
+        (Path(self.dir) / "wide" / "theme.css").write_bytes(".a { color: red; }".encode("utf-16"))
+        make(self.dir, "huge", {"name": "x"}, css="/* " + "x" * themes.MAX_CSS + " */")
+        with self.assertLogs("bridge", level="WARNING") as logs:
+            self.assertEqual(self.ids(), ["ember"])
+        self.assertEqual(len(logs.output), 4, logs.output)
 
     def test_no_themes_folder_is_no_themes(self):
         with patch.object(themes, "THEMES_DIR", os.path.join(self.dir, "missing")):
@@ -228,12 +262,69 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cfg["themes"]["people"], {"sam": "ember"})
         self.assertEqual(cfg["themes"]["list"][0]["video"], "loop.mp4")
 
+    async def test_config_js_is_served_whatever_is_wrong_with_themes(self):
+        with patch.object(themes, "state", side_effect=RuntimeError("broken")), self.assertLogs("bridge", level="ERROR"):
+            r = await self.client.get("/tv/config.js")
+            text = await r.text()
+        self.assertEqual(r.status, 200)
+        cfg = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        self.assertEqual(cfg["themes"], {"list": [], "default": "", "people": {}})
+        self.assertIn("people", cfg)
+
     async def test_a_themes_video_is_not_copied_to_the_tv(self):
         self.assertTrue(self.server.offline_skips("themes/ember/loop.mp4"))
         self.assertTrue(self.server.offline_skips("themes/ember/clips/a.webm"))
         self.assertFalse(self.server.offline_skips("themes/ember/theme.css"))
         self.assertFalse(self.server.offline_skips("themes/ember/preview.jpg"))
         self.assertFalse(self.server.offline_skips("app.js"))
+
+
+class TheTool(unittest.TestCase):
+    """scripts/theme.py: its preview server, and what its check says."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import theme as tool
+        self.tool = tool
+        self.dir = tempfile.mkdtemp(prefix="couchtv-themes-tool-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def get(self, base, path, host=None):
+        req = urllib.request.Request(base.split("/tv-home/")[0] + path, headers={"Host": host} if host else {})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, b""
+
+    def test_the_preview_server_hands_out_the_home_and_nothing_else(self):
+        folder = make(self.dir, "ember", {"name": "Ember"})
+        with self.tool.serve([str(folder)], listed={"list": [], "default": "", "people": {}}) as base:
+            self.assertEqual(self.get(base, "/tv-home/web/index.html")[0], 200)
+            self.assertEqual(self.get(base, "/remote/src/app-logos/com.netflix.ninja.png")[0], 200)   # the preview's app logos
+            self.assertEqual(self.get(base, "/tv-home/web/themes/ember/theme.css"), (200, b".a { color: red; }"))
+            status, body = self.get(base, "/tv-home/web/themes.js")
+            self.assertEqual(status, 200)
+            self.assertTrue(body.startswith(b"window.COUCH_THEMES = "))
+            # the rest of the repo, a folder listing, a way out of the folder: no
+            for path in ("/", "/config.example.json", "/bridge/server.py", "/.git/config", "/tv-home/", "/tv-home/web/icons/", "/remote/", "/remote/src/App.jsx",
+                         "/tv-home/web/../../bridge/server.py", "/tv-home/web/%2e%2e/%2e%2e/bridge/server.py",
+                         "/tv-home/web/themes/ember/../../../../bridge/server.py", "/tv-home/web/themes/other/theme.css"):
+                self.assertEqual(self.get(base, path)[0], 404, path)
+            # a page on another site that points its own name at this computer gets nothing
+            self.assertEqual(self.get(base, "/tv-home/web/index.html", host="evil.example")[0], 404)
+            self.assertEqual(self.get(base, "/tv-home/web/themes.js", host="evil.example:8765")[0], 404)
+
+    def test_check_says_what_is_wrong(self):
+        good = make(self.dir, "ember", {"name": "Ember", "home": {"dock_size": 4, "language": "de"}, "colour": "red"})
+        bad = make(self.dir, "leaky", {"name": "Leaky"}, css="@import url(https://fonts.example/a.css);")
+        theme, problems, notes = self.tool.read(str(good))
+        self.assertEqual((theme["home"], problems), ({"dock_size": 4}, []))
+        self.assertTrue(any("home.language" in n for n in notes) and any("'colour'" in n for n in notes), notes)
+        theme, problems, _ = self.tool.read(str(bad))
+        self.assertIsNone(theme)
+        self.assertIn("@import", problems[0])
+        self.assertIsNone(self.tool.read(str(make(self.dir, "Bad Name", {"name": "x"})))[0])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

@@ -24,6 +24,7 @@ import http.server
 import json
 import os
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -54,9 +55,12 @@ def read(folder):
     theme = themes.clean(theme_id, raw, str(folder))
     if not theme:
         return None, ["no theme.css in it"], notes
-    problem = themes.css_problem((folder / "theme.css").read_text(encoding="utf-8"))
+    try:
+        _, problem = themes._read(theme_id, str(folder))   # exactly what the bridge does
+    except Exception as e:
+        problem = "%s: %s" % (type(e).__name__, e)
     if problem:
-        problems.append("theme.css: " + problem)
+        problems.append(problem)
     # what theme.json asked for and did not get
     known = {"name", "preview", "video", "look", "home", "icons", "tiles"}
     for k in sorted(set(raw) - known):
@@ -107,11 +111,35 @@ def check(folders):
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
-    """The repo's files, with /tv-home/web/themes/<id>/ read from the theme folders given."""
+    """The home's web files (tv-home/web/, and the app logos its preview borrows from the phone
+    remote) and nothing else of the repo, with /tv-home/web/themes/<id>/ read from the theme folders given. Only a browser on this computer that asked for this computer by
+    name gets an answer: a web page elsewhere can not have a browser here read files through it."""
     folders = {}
     listed = None    # serve: the list the bridge would hand over, put in front of themes.js
+    WEB = ("/tv-home/web/", "/remote/src/app-logos/")
+
+    def allowed(self):
+        host = (self.headers.get("Host") or "").lower()
+        port = self.server.server_address[1]
+        if host not in ("127.0.0.1:%d" % port, "localhost:%d" % port):
+            return False
+        path = self.path.split("?", 1)[0].split("#", 1)[0]
+        return path.startswith(self.WEB) and ".." not in path and "\\" not in path and "%" not in path
+
+    def send_head(self):
+        if not self.allowed():
+            self.send_error(404)
+            return None
+        return super().send_head()
+
+    def list_directory(self, path):
+        self.send_error(404)
+        return None
 
     def do_GET(self):
+        if not self.allowed():
+            self.send_error(404)
+            return
         if self.listed is not None and self.path.split("?", 1)[0] == "/tv-home/web/themes.js":
             body = ("window.COUCH_THEMES = " + json.dumps(self.listed) + ";\n").encode() + (ROOT / "tv-home" / "web" / "themes.js").read_bytes()
             self.send_response(200)
@@ -130,6 +158,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             folder = self.folders.get(theme_id)
             if folder and ".." not in rest:
                 return os.path.join(folder, *[p for p in rest.split("/") if p])
+            if theme_id != "README.md":
+                return os.path.join(str(ROOT), "no-such-theme")   # only the themes given, not what else is in the folder
         return super().translate_path(path)
 
     def end_headers(self):
@@ -189,8 +219,19 @@ def preview(folders, query="mock=1&reset=1&people=3&quick=sleep,theme&dock=5"):
             page.wait_for_function("window.CouchThemes && CouchThemes.current() === %s && !document.documentElement.classList.contains('th-wait')"
                                    % json.dumps(theme["id"]), timeout=15000)
             page.wait_for_timeout(2500)   # pictures in, the video (if any) playing
-            target = Path(folder) / "preview.jpg"
-            page.screenshot(path=str(target), type="jpeg", quality=82)
+            # written beside it and moved into place: if preview.jpg is a link to some other file,
+            # the link is replaced, never the file it points at
+            target = Path(folder).resolve() / "preview.jpg"
+            fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".preview-", suffix=".jpg")
+            try:
+                os.write(fd, page.screenshot(type="jpeg", quality=82))
+                os.close(fd)
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, target)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+                raise
             ctx.close()
             named = (read(folder)[0] or {}).get("preview") == "preview.jpg"
             print("%s: wrote %s%s" % (theme["id"], target, "" if named else '  (add "preview": "preview.jpg" to its theme.json)'))

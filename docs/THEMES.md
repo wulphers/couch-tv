@@ -116,6 +116,8 @@ That makes the rule stronger than the home's own, and says which look it was dra
   tidiness: a stylesheet that fetches from somewhere else tells that place about your TV, and with
   the right selectors about what is on its screen. It also keeps a theme working with the internet
   down. Fonts: put the `.woff2` in the folder and name it in `@font-face`.
+- **Plain UTF-8 text.** No `@charset`, no control characters, at most 1 MB: the bridge and the
+  TV's browser must read the very same text.
 - Motion is fine (`@keyframes`, transitions). A TV's processor is small: animate `transform` and
   `opacity`, keep blurs (`backdrop-filter`) few, and try it on the TV.
 
