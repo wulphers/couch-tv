@@ -1,0 +1,32 @@
+/* Ember: an example theme (docs/THEMES.md). Stylesheet only, so it goes on and off at once.
+   Every rule starts with html.th-example-ember: that class is on the page only while this theme is. */
+html.th-example-ember { --ember: #ff7a3d; --ember-deep: #7a2410; --ink: #170d0a; }
+
+/* a warm wash over the scene, darker at the foot where the dock sits */
+html.th-example-ember.theme-night .scrim {
+  background: linear-gradient(180deg, rgba(122, 36, 16, 0.28) 0%, rgba(23, 13, 10, 0.1) 45%, rgba(23, 13, 10, 0.82) 100%);
+}
+html.th-example-ember.theme-night .date { color: #ffd9c2; letter-spacing: 0.08em; text-transform: uppercase; }
+
+/* the dock: a dark bar with a lit edge, square tiles */
+html.th-example-ember.theme-night .grid {
+  background: rgba(23, 13, 10, 0.78);
+  border-radius: 1rem;
+  box-shadow: inset 0 0.125rem 0 var(--ember), 0 1rem 2.5rem rgba(0, 0, 0, 0.45);
+}
+html.th-example-ember.theme-night .app .face { border-radius: 0.75rem; background: var(--ember-deep); }
+html.th-example-ember.theme-night .app .face.tool { background-color: rgba(255, 122, 61, 0.16); }
+html.th-example-ember.theme-night .app.focus .face {
+  box-shadow: 0 0 0 0.25rem var(--ember), 0 0 2.25rem rgba(255, 122, 61, 0.65);
+}
+html.th-example-ember.theme-night .app .label { color: #ffd9c2; }
+
+/* the people button and the quick buttons */
+html.th-example-ember.theme-night .qbtn,
+html.th-example-ember.theme-night .people { background: rgba(23, 13, 10, 0.78); color: #ffd9c2; box-shadow: inset 0 0 0 0.125rem rgba(255, 122, 61, 0.45); }
+html.th-example-ember.theme-night .qbtn.focus,
+html.th-example-ember.theme-night .people.focus { background: var(--ember); color: var(--ink); }
+
+/* Keep watching */
+html.th-example-ember.theme-night .ncard { background: rgba(23, 13, 10, 0.78); box-shadow: inset 0 0 0 0.0625rem rgba(255, 122, 61, 0.35); }
+html.th-example-ember.theme-night .ncard.focus { box-shadow: 0 0 0 0.25rem var(--ember), 0 0 2.25rem rgba(255, 122, 61, 0.5); }

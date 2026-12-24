@@ -1,0 +1,10 @@
+{
+  "name": "Mono",
+  "preview": "preview.jpg",
+  "look": "night",
+  "home": {
+    "scenes": ["fog"],
+    "dock_size": 3,
+    "moving_tiles": false
+  }
+}

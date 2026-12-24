@@ -1,0 +1,12 @@
+{
+  "name": "Ember",
+  "preview": "preview.jpg",
+  "icons": {
+    "com.google.android.youtube.tv": "icons/play.svg",
+    "com.netflix.ninja": "icons/film.svg"
+  },
+  "tiles": {
+    "gear": "icons/gear.svg",
+    "more": "icons/more.svg"
+  }
+}
