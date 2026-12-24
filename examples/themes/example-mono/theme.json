@@ -3,7 +3,9 @@
   "preview": "preview.jpg",
   "look": "night",
   "home": {
-    "scenes": ["fog"],
+    "scenes": [
+      "fog"
+    ],
     "dock_size": 3,
     "moving_tiles": false
   }

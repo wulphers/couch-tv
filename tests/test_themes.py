@@ -1,0 +1,283 @@
+"""Themes (this fork; docs/THEMES.md): a theme for each person, and the Theme quick button.
+
+bridge/themes.py: which theme folders count as themes, what of a theme.json reaches the TV, the check
+of a theme's stylesheet (nothing from outside its own folder), who uses which theme, and the routes it
+adds to the real server through bridge/private_routes.py. The table of home settings a theme may set is
+kept the same here and in tv-home/web/themes.js (checked with node when it is installed)."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("COUCH_DATA", tempfile.mkdtemp(prefix="couchtv-themes-"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bridge"))
+import config  # noqa: E402
+import themes  # noqa: E402
+
+CSS_FINE = [
+    ".a { background: url(bg.jpg); }",
+    ".a { background: url(\"img/bg.webp\"), url( './x.png' ); }",
+    "@font-face { font-family: T; src: url(fonts/a.woff2) format(\"woff2\"); }",
+    ".a { filter: url(#soft); }",
+    ".a { background: url(data:image/png;base64,AAAA); }",
+    "/* a plain comment */ .a { color: red; content: \"\\2014\"; }",
+    ".a { background-image: linear-gradient(#000, #fff); }",
+]
+CSS_REFUSED = [
+    "@import \"x.css\";",
+    "@IMPORT url(x.css);",
+    "@\\69mport \"x.css\";",                                   # an escaped letter is still @import
+    ".a { background: url(http://e.example/x); }",
+    ".a { background: url(//e.example/x); }",
+    ".a { background: url(/etc/x); }",
+    ".a { background: url(../x.png); }",
+    ".a { background: u\\72l(http\\3a //e.example); }",         # escapes, as a browser reads them
+    ".a { background: URL( \"HTTPS://e.example\" ); }",
+    ".a { background: url(http:e.example/x); }",               # no slashes: still another place from an https page
+    ".a { background: image-set(\"x.png\" 1x); }",
+    ".a { background: -webkit-image-set(url(x.png) 1x); }",
+    "@font-face { src: src(\"x\"); }",
+    "/* see https://fonts.example */ .a { color: red; }",     # a link in a comment counts too, on purpose
+    ".a { content: \"//e.example\"; }",
+    ".a { background: url(data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>); }",
+    ".a { background: url(x.png }",
+    ".a { background: url(javascript:alert(1)); }",
+    ".a { background: url(a\"b) ; x: url(//e.example/x); }",   # a browser and a careless reader disagree on what is quoted here
+    ".a { background: url(/* ) ; b: url(//e.example/x) ; c: url( */x.png); }",
+    ".a { background: url(\\\\\\\\e.example/x); }",
+]
+
+
+def make(folder, theme_id, meta=None, css=".a { color: red; }", files=()):
+    d = Path(folder) / theme_id
+    d.mkdir(parents=True)
+    if meta is not None:
+        (d / "theme.json").write_text(meta if isinstance(meta, str) else json.dumps(meta), encoding="utf-8")
+    if css is not None:
+        (d / "theme.css").write_text(css, encoding="utf-8")
+    for f in files:
+        (d / f).parent.mkdir(parents=True, exist_ok=True)
+        (d / f).write_bytes(b"x")
+    return d
+
+
+class Stylesheet(unittest.TestCase):
+    def test_a_theme_that_keeps_to_its_folder_is_fine(self):
+        for css in CSS_FINE:
+            self.assertEqual(themes.css_problem(css), "", css)
+
+    def test_anything_from_outside_is_refused(self):
+        for css in CSS_REFUSED:
+            self.assertTrue(themes.css_problem(css), css)
+
+
+class Folders(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="couchtv-themes-web-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        p = patch.object(themes, "THEMES_DIR", self.dir)
+        p.start()
+        self.addCleanup(p.stop)
+        themes._cache.update(sig=None, list=[])
+
+    def ids(self):
+        return [t["id"] for t in themes.installed()]
+
+    def test_what_counts_as_a_theme(self):
+        make(self.dir, "ember", {"name": "Ember"})
+        make(self.dir, "no-css", {"name": "x"}, css=None)
+        make(self.dir, "no-json", None)
+        make(self.dir, "bad-json", "{not json")
+        make(self.dir, "a-list", "[1, 2]")
+        make(self.dir, "Upper", {"name": "x"})          # ids are lower case
+        make(self.dir, "phones-home", {"name": "x"}, css=".a { background: url(https://e.example/x.png); }")
+        with self.assertLogs("bridge", level="WARNING") as logs:
+            self.assertEqual(self.ids(), ["ember"])
+        self.assertTrue(any("phones-home" in line and "outside address" in line for line in logs.output))
+
+    def test_only_the_allowed_parts_reach_the_tv(self):
+        make(self.dir, "full", {
+            "name": "  Full\n theme  ", "preview": "preview.jpg", "video": "loop.webm", "look": "oled",
+            "home": {"scenes": ["fog", "dawn"], "dock_size": 5.0, "glass": "lite", "moving_tiles": False, "text_scale": 1.1,
+                     "ambient_weather": "snow",
+                     # wrong kinds, wrong values, and keys a theme has no business setting
+                     "scene_seconds": "20", "dock": "sideways", "clock_seconds": 1, "glass_amount": 9, "icon_set": ["line"],
+                     "video_url": "https://e.example/a.mp4", "language": "de", "hide_packages": ["com.x"], "apps": {}},
+            "icons": {"com.netflix.ninja": "icons/n.svg", "com.gone.app": "icons/missing.svg", "bad pkg!": "icons/n.svg",
+                      "com.up.app": "../other/x.svg"},
+            "tiles": {"gear": "icons/gear.svg", "more": "icons/nope.svg", "power": "icons/gear.svg"},
+            "script": "evil.js", "css": "other.css", "id": "another-id"},
+            files=["preview.jpg", "loop.webm", "icons/n.svg", "icons/gear.svg", "evil.js", "other.css"])
+        (theme,) = themes.installed()
+        self.assertEqual(theme, {
+            "id": "full", "name": "Full  theme", "preview": "preview.jpg", "video": "loop.webm", "look": "oled",
+            "home": {"scenes": ["fog", "dawn"], "dock_size": 5, "glass": "lite", "moving_tiles": False, "text_scale": 1.1,
+                     "ambient_weather": "snow"},
+            "icons": {"com.netflix.ninja": "icons/n.svg"}, "tiles": {"gear": "icons/gear.svg"}})
+
+    def test_a_file_outside_the_folder_is_never_named(self):
+        outside = Path(self.dir).parent / "couchtv-themes-outside.jpg"
+        outside.write_bytes(b"x")
+        self.addCleanup(outside.unlink)
+        d = make(self.dir, "links", {"name": "x", "preview": "p.jpg", "video": "/etc/passwd.mp4"})
+        os.symlink(outside, d / "p.jpg")
+        (theme,) = themes.installed()
+        self.assertNotIn("preview", theme)
+        self.assertNotIn("video", theme)
+
+    def test_a_changed_theme_is_read_again(self):
+        d = make(self.dir, "ember", {"name": "Ember"})
+        self.assertEqual(themes.installed()[0]["name"], "Ember")
+        (d / "theme.json").write_text(json.dumps({"name": "Ember two"}), encoding="utf-8")
+        self.assertEqual(themes.installed()[0]["name"], "Ember two")
+        (d / "theme.css").write_text("@import 'x.css';  /* longer than before */", encoding="utf-8")
+        with self.assertLogs("bridge", level="WARNING"):
+            self.assertEqual(self.ids(), [])
+
+    def test_no_themes_folder_is_no_themes(self):
+        with patch.object(themes, "THEMES_DIR", os.path.join(self.dir, "missing")):
+            self.assertEqual(themes.installed(), [])
+
+
+class WhoUsesWhich(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="couchtv-themes-web-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.data = tempfile.mkdtemp(prefix="couchtv-themes-data-")
+        self.addCleanup(shutil.rmtree, self.data, True)
+        for p in (patch.object(themes, "THEMES_DIR", self.dir),
+                  patch.object(themes, "PICKS", os.path.join(self.data, "themes.json")),
+                  patch.object(config, "PEOPLE_IDS", ["sam", "alex"]),
+                  patch.dict(config.CONFIG, {"themes": {"default": "ember", "people": {"sam": "mono", "nobody": "ember", "alex": "gone"}}})):
+            p.start()
+            self.addCleanup(p.stop)
+        themes._cache.update(sig=None, list=[])
+        make(self.dir, "ember", {"name": "Ember"})
+        make(self.dir, "mono", {"name": "Mono"})
+
+    def test_config_gives_the_start_and_a_choice_on_the_tv_wins(self):
+        st = themes.state()
+        self.assertEqual([t["id"] for t in st["list"]], ["ember", "mono"])
+        self.assertEqual((st["default"], st["people"]), ("ember", {"sam": "mono"}))
+        themes.pick("sam", "ember")
+        themes.pick("alex", "")                      # "" is a choice: no theme, whatever the default
+        themes.pick("*", "mono")                     # a home with no people
+        self.assertEqual(themes.state()["people"], {"sam": "ember", "alex": "", "*": "mono"})
+        with open(themes.PICKS, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"people": {"sam": "ember", "alex": "", "*": "mono"}})
+
+    def test_a_choice_must_be_a_person_and_an_installed_theme(self):
+        for person, theme in (("nobody", "ember"), ("sam", "gone"), ("sam", "../ember"), (None, "ember"), ("sam", None), ("sam", 5)):
+            with self.assertRaises(ValueError):
+                themes.pick(person, theme)
+        self.assertFalse(os.path.exists(themes.PICKS))
+
+    def test_a_removed_theme_or_person_drops_out(self):
+        themes.pick("sam", "ember")
+        themes.pick("alex", "mono")
+        shutil.rmtree(os.path.join(self.dir, "mono"))
+        with patch.object(config, "PEOPLE_IDS", ["alex"]):
+            self.assertEqual(themes.state()["people"], {})
+        self.assertEqual(themes.state()["people"], {"sam": "ember"})
+
+
+class InTheRealServer(unittest.IsolatedAsyncioTestCase):
+    """bridge/private_routes.py puts themes into the unchanged server.py."""
+
+    async def asyncSetUp(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        import server
+        self.server = server
+        self.dir = tempfile.mkdtemp(prefix="couchtv-themes-web-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.data = tempfile.mkdtemp(prefix="couchtv-themes-data-")
+        self.addCleanup(shutil.rmtree, self.data, True)
+        for p in (patch.object(themes, "THEMES_DIR", self.dir),
+                  patch.object(themes, "PICKS", os.path.join(self.data, "themes.json")),
+                  patch.object(config, "PEOPLE_IDS", ["sam", "alex"]),
+                  patch.dict(config.CONFIG, {"themes": {}})):
+            p.start()
+            self.addCleanup(p.stop)
+        themes._cache.update(sig=None, list=[])
+        make(self.dir, "ember", {"name": "Ember", "video": "loop.mp4"}, files=["loop.mp4"])
+        self.client = TestClient(TestServer(server.make_app()))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+    async def test_routes_config_and_quick_button(self):
+        self.assertIn("theme", config.QUICK_IDS)
+        r = await self.client.get("/api/themes")
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual([t["id"] for t in (await r.json())["themes"]["list"]], ["ember"])
+        r = await self.client.post("/api/themes", json={"person": "sam", "theme": "ember"})
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertEqual((await r.json())["themes"]["people"], {"sam": "ember"})
+        r = await self.client.post("/api/themes", json={"person": "sam", "theme": "nope"})
+        self.assertEqual(r.status, 400)
+        r = await self.client.post("/api/themes", json={"person": "stranger", "theme": "ember"})
+        self.assertEqual(r.status, 400)
+        # the TV home reads it from config.js, so its saved copy has it with this computer off
+        text = await (await self.client.get("/tv/config.js")).text()
+        cfg = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        self.assertEqual(cfg["themes"]["people"], {"sam": "ember"})
+        self.assertEqual(cfg["themes"]["list"][0]["video"], "loop.mp4")
+
+    async def test_a_themes_video_is_not_copied_to_the_tv(self):
+        self.assertTrue(self.server.offline_skips("themes/ember/loop.mp4"))
+        self.assertTrue(self.server.offline_skips("themes/ember/clips/a.webm"))
+        self.assertFalse(self.server.offline_skips("themes/ember/theme.css"))
+        self.assertFalse(self.server.offline_skips("themes/ember/preview.jpg"))
+        self.assertFalse(self.server.offline_skips("app.js"))
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class SameOnTheTV(unittest.TestCase):
+    """tv-home/web/themes.js checks a theme again on the TV: the two must agree."""
+    SCRIPT = """
+      const noop = () => {};
+      const el = () => ({ style: { setProperty: noop }, setAttribute: noop, appendChild: noop, insertBefore: noop, addEventListener: noop });
+      global.window = { addEventListener: noop };
+      global.document = { addEventListener: noop, getElementById: () => null, createElement: el,
+        head: { insertBefore: noop, appendChild: noop, firstChild: null },
+        documentElement: { classList: { add: noop, remove: noop, toggle: noop, length: 0 } } };
+      require(process.argv[1]);
+      const themes = JSON.parse(process.argv[2]);
+      console.log(JSON.stringify({ rules: window.CouchThemes.rules, cleaned: themes.map(window.CouchThemes.clean) }));
+    """
+
+    def node(self, sample):
+        out = subprocess.run(["node", "-e", self.SCRIPT, str(ROOT / "tv-home" / "web" / "themes.js"), json.dumps(sample)],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_the_same_home_settings_and_the_same_answers(self):
+        homes = [
+            {"scenes": ["fog"], "dock_size": 3, "moving_tiles": False, "glass": "on", "text_scale": 1.25, "ambient_weather": True},
+            {"scenes": [], "dock_size": 0, "moving_tiles": "no", "glass": "heavy", "text_scale": 2, "ambient_weather": 1},
+            {"scenes": "fog", "dock_size": "3", "scene_seconds": 4, "clock": "24h", "nav_sound": "loud", "video_url": "https://e.example"},
+            {"scenes": ["Fog!"], "glass_amount": 2.5, "clock_seconds": True, "icon_set": "mac", "dock": "mac", "language": "de"},
+        ]
+        got = self.node([{"id": "t" + str(i), "home": h} for i, h in enumerate(homes)])
+        self.assertEqual(got["rules"], json.loads(json.dumps(themes.HOME_RULES)))
+        for h, cleaned in zip(homes, got["cleaned"]):
+            ours = {k: v for k, v in ((k, themes._home_value(rule, h.get(k))) for k, rule in themes.HOME_RULES.items()) if v is not None}
+            self.assertEqual(cleaned["home"], ours, h)
+
+    def test_the_tv_refuses_what_the_bridge_would(self):
+        bad = [{"id": "../x"}, {"id": "Upper"}, {"name": "no id"}, None, "ember"]
+        self.assertEqual(self.node(bad)["cleaned"], [None] * len(bad))
+        (th,) = self.node([{"id": "ok", "name": "N", "preview": "../p.jpg", "video": "a.exe", "look": "loop", "css": "other.css",
+                            "icons": {"com.a": "/abs.svg", "com.b": "i/b.svg"}, "tiles": {"gear": "g.svg", "power": "p.svg"}}])["cleaned"]
+        self.assertEqual((th["preview"], th["video"], th["look"], th["css"], th["icons"], th["tiles"]),
+                         ("", "", "", "theme.css", {"com.b": "i/b.svg"}, {"gear": "g.svg"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

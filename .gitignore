@@ -70,3 +70,7 @@ xcuserdata/
 # the ambient loops as rendered (tv-home/tools/loops/make-loops.mjs); copies go in tv-home/web/backgrounds/
 tv-home/tools/loops/out/
 .local/
+
+# this fork: a home's own themes stay out of git (docs/THEMES.md); the examples are in examples/themes/
+tv-home/web/themes/*
+!tv-home/web/themes/README.md
