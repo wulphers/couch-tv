@@ -430,6 +430,17 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
         with open(os.fsencode(str(odd)) + b"/\xff.png", "wb") as f:
             f.write(b"x")
         make(tdir, "odd-name-two", {"name": "x"}, files=["a\nb.png"])
+        deep = make(tdir, "deep", {"name": "x"})                       # left out at four folders; the list must not walk it
+        here = os.getcwd()
+        os.chdir(deep)
+        try:
+            for _ in range(1100):
+                os.mkdir("a")
+                os.chdir("a")
+        finally:
+            os.chdir(here)
+        self.addCleanup(os.system, "rm -rf '%s'" % deep)
+        os.symlink("nowhere", os.path.join(web_dir, "backgrounds", "gone.jpg"))   # not a theme's: the list goes on
         from aiohttp.test_utils import TestClient, TestServer
         with patch.object(themes, "THEMES_DIR", tdir), patch.object(self.server, "LAUNCHER_DIR", web_dir):
             themes._cache.update(sig=None, list=[])

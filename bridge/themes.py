@@ -490,10 +490,48 @@ def register(app, bridge):
         offline_skips.with_themes = True
         bridge.offline_skips = offline_skips
 
+    from aiohttp import web   # here, not at the top: scripts/theme.py uses this file without the bridge's packages
+    # The list itself is made here, not by server.py's h_tv_manifest: that one walks every folder
+    # before it asks about any file (sorted(os.walk(...))), so a left-out theme nested a thousand
+    # folders deep stopped the list for every TV, and so did a link to nothing or a name that is
+    # not UTF-8 anywhere in the TV home's folder. This walk never goes into a folder under themes/
+    # that is not a listed theme, and passes over a file it can not stat or name. Same answer
+    # otherwise: keep it in step with h_tv_manifest when taking a new upstream version.
+    async def h_tv_manifest(request):
+        import hashlib
+        top = bridge.LAUNCHER_DIR
+        themes_dir = os.path.join(top, "themes")
+        ids = listed_ids()
+        rows = []
+        for dirpath, dirs, names in os.walk(top):
+            if dirpath == themes_dir:
+                dirs[:] = [d for d in dirs if d in ids]
+            for n in names:
+                full = os.path.join(dirpath, n)
+                rel = os.path.relpath(full, top).replace(os.sep, "/")
+                try:
+                    rel.encode()
+                    if n.startswith(".") or bridge.offline_skips(rel):
+                        continue
+                    st = os.stat(full)
+                except (OSError, ValueError):
+                    continue
+                rows.append((rel, st.st_size, int(st.st_mtime)))
+        files, h = [], hashlib.sha256()
+        for rel, size, mtime in sorted(rows):
+            files.append({"path": rel, "size": size})
+            h.update(f"{rel}:{size}:{mtime}\n".encode())
+        cj = bridge._config_js().encode()
+        files.append({"path": "config.js", "size": len(cj)})
+        h.update(cj)
+        return web.json_response({"ok": True, "version": h.hexdigest()[:16], "files": files},
+                                 headers={"Cache-Control": "no-cache"})
+    h_tv_manifest.with_themes = True
+    bridge.h_tv_manifest = h_tv_manifest      # make_app adds the route after this runs, by this name
+
     # ... and they are not served either. static_handler serves any file in the TV home's folder, a
     # link's target included. The path is judged as the file it names (dots and doubled slashes
     # worked out), by where that file sits, not by what a link there points to.
-    from aiohttp import web   # here, not at the top: scripts/theme.py uses this file without the bridge's packages
     web_dir = os.path.normpath(bridge.LAUNCHER_DIR)
 
     @web.middleware

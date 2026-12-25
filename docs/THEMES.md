@@ -197,11 +197,15 @@ mount a folder there so themes survive a new image:
 Upstream keeps `bridge/private_routes.py` out of git for each home's own code, so it is added here
 with `git add -f`. `themes.py` puts itself in from there: it adds `theme` to the quick buttons the
 bridge knows, adds `themes` to what `config.js` hands the TV, and keeps theme videos out of the
-TV's saved copy, each by wrapping the one function of `server.py` or `config.py` that does it.
+TV's saved copy, each by wrapping the one function of `server.py` or `config.py` that does it. Two
+things it does in `server.py`'s place: it makes the list of files a TV saves (`h_tv_manifest`, so a
+theme that is left out is never walked into), and it answers "not found" for a left-out theme's
+files before the file handler sees the address.
 
 **Taking a new upstream version:** merge or rebase onto the new tag. Only `app.js` and
 `index.html` can conflict, and only at the marked lines; put them back by hand if they do
-(`git grep -n "this fork" tv-home/web/app.js` shows all of them). Then run the tests below.
+(`git grep -n "this fork" tv-home/web/app.js` shows all of them). Then run the tests below. If upstream
+changed `h_tv_manifest` in `bridge/server.py`, make the same change to the one in `bridge/themes.py`.
 
 **Tests:**
 
