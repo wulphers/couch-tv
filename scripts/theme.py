@@ -174,6 +174,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
+        if self.path.startswith("/tv-home/web/themes/"):     # as the bridge sends a theme's files
+            for k, v in themes.SAFE_HEADERS.items():
+                self.send_header(k, v)
         super().end_headers()
 
     def log_message(self, *args):

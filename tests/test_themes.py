@@ -141,7 +141,7 @@ class Folders(unittest.TestCase):
                       "com.up.app": "../other/x.svg"},
             "tiles": {"gear": "icons/gear.svg", "more": "icons/nope.svg", "power": "icons/gear.svg"},
             "script": "evil.js", "css": "other.css", "id": "another-id"},
-            files=["preview.jpg", "loop.webm", "icons/n.svg", "icons/gear.svg", "evil.js", "other.css"])
+            files=["preview.jpg", "loop.webm", "icons/n.svg", "icons/gear.svg", "other.css"])
         (theme,) = themes.installed()
         self.assertEqual(theme, {
             "id": "full", "name": "Full  theme", "preview": "preview.jpg", "video": "loop.webm", "look": "oled",
@@ -180,6 +180,9 @@ class Folders(unittest.TestCase):
         elsewhere = tempfile.mkdtemp(prefix="couchtv-themes-elsewhere-")
         self.addCleanup(shutil.rmtree, elsewhere, True)
         make(self.dir, "ember", {"name": "Ember"}, files=["icons/a.svg", "fonts/x/y/z.woff2", ".DS_Store"])
+        # a file that is not a stylesheet, a picture, a font or a video: a page or a script of its own
+        make(self.dir, "has-script", {"name": "x"}, files=["evil.js"])
+        make(self.dir, "has-page", {"name": "x"}, files=["icons/a.svg", "icons/more/index.HTML"])
         # a link the stylesheet names: server.py would serve what it points to, from outside the theme
         d = make(self.dir, "link-css", {"name": "x"}, css=".a { background: url(link.jpg); }")
         os.symlink(outside, d / "link.jpg")
@@ -206,8 +209,10 @@ class Folders(unittest.TestCase):
         with self.assertLogs("bridge", level="WARNING") as logs:
             self.assertEqual([t["id"] for t in self.soon()], ["ember"])
         why = {line.split("themes: ")[1].split(" is left out: ")[0]: line.split(" is left out: ")[1] for line in logs.output}
-        self.assertEqual(sorted(why), ["css-pipe", "json-endless", "json-link", "json-pipe", "link-css", "link-deep", "link-folder",
-                                       "pipe-inside", "whole-link"])
+        self.assertEqual(sorted(why), ["css-pipe", "has-page", "has-script", "json-endless", "json-link", "json-pipe", "link-css",
+                                       "link-deep", "link-folder", "pipe-inside", "whole-link"])
+        for name in ("has-page", "has-script"):
+            self.assertIn("stylesheets, pictures, fonts and video", why[name])
         for name in ("link-css", "link-deep", "link-folder", "json-link", "json-endless"):
             self.assertIn("is a link", why[name], name)
         self.assertIn("icons/set/b.svg", why["link-deep"])
@@ -430,6 +435,11 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
         with open(os.fsencode(str(odd)) + b"/\xff.png", "wb") as f:
             f.write(b"x")
         make(tdir, "odd-name-two", {"name": "x"}, files=["a\nb.png"])
+        page = make(tdir, "with-a-page", {"name": "x"})                # a page of its own would run script from this address
+        (page / "payload.html").write_text("<script>fetch('/tv/config.js')</script>")
+        make(tdir, "no-ending", {"name": "x"}, files=["payload"])
+        (Path(tdir) / "ember" / "mark.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>")
+        Path(tdir, "loose.html").write_text("<script>1</script>")
         deep = make(tdir, "deep", {"name": "x"})                       # left out at four folders; the list must not walk it
         here = os.getcwd()
         os.chdir(deep)
@@ -452,7 +462,15 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
                 r = await client.get("/tv/manifest.json")
                 self.assertEqual(r.status, 200, await r.text())
                 listed = sorted(f["path"] for f in (await r.json())["files"] if f["path"].startswith("themes/"))
-                self.assertEqual(listed, ["themes/README.md", "themes/ember/bg.jpg", "themes/ember/theme.css", "themes/ember/theme.json"])
+                self.assertEqual(listed, ["themes/README.md", "themes/ember/bg.jpg", "themes/ember/mark.svg", "themes/ember/theme.css", "themes/ember/theme.json"])
+                for path in ("/tv/themes/ember/mark.svg", "/tv/themes/ember/theme.css", "/tv/themes/README.md", "/tv/themes/./ember/mark.svg"):
+                    r = await client.get(path)
+                    self.assertEqual(r.status, 200, path)
+                    self.assertTrue(r.headers.get("Content-Security-Policy", "").startswith("sandbox;"), path)
+                    self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff", path)
+                self.assertNotIn("Content-Security-Policy", (await client.get("/tv/index.html")).headers)
+                for path in ("/tv/themes/with-a-page/payload.html", "/tv/themes/with-a-page/theme.css", "/tv/themes/no-ending/payload", "/tv/themes/loose.html"):
+                    self.assertEqual((await client.get(path)).status, 404, path)
                 inside = web_dir.rstrip("/")      # a rest that is a whole path: the handler joins it as one
                 for path in ("/tv/" + inside + "/themes/linked/", "/tv/" + inside + "/themes/linked", "/tv/" + inside + "/themes/linked/link.png",
                              "/tv/" + inside + "/extras/", "/tv//" + inside + "/themes/linked/", "/tv/" + os.path.realpath(inside) + "/themes/linked/"):

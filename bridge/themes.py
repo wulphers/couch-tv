@@ -44,6 +44,18 @@ MAX_CSS = 1024 * 1024   # and a stylesheet larger than this is not read
 MAX_FILES = 500         # files and folders in one theme, all told
 MAX_DEPTH = 3           # folders inside folders in a theme: as deep as FILE below can name a file
 VIDEO = (".mp4", ".webm")
+# What a theme is made of, by the end of the file's name: a stylesheet, its settings, pictures, fonts,
+# video, and a note to the reader. Nothing a browser would open as a page of its own (.html, .xhtml,
+# .xml, .js, .pdf, a name with no ending).
+KINDS = (".css", ".json", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg", ".ico",
+         ".woff", ".woff2", ".ttf", ".otf", ".md", ".txt") + VIDEO
+# Sent with every file from themes/. A theme's file is somebody else's: opened by its own address
+# (a link somebody follows, a frame in another page) an .svg is a page, and a page from this address
+# may read config.js. "sandbox" gives such a page no script and no place of its own, and nosniff
+# keeps the browser from deciding a picture is something else. A stylesheet, picture or font the
+# home loads is not a page, and is not changed by this.
+SAFE_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+                "X-Content-Type-Options": "nosniff"}
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 # a file inside the theme's own folder: no "..", no leading dot or slash, at most three folders deep
 FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*){0,3}")
@@ -112,6 +124,8 @@ def tree_problem(folder):
                     todo.append((e.path, depth + 1, rel + e.name + "/"))
                 elif not e.is_file(follow_symlinks=False):
                     return name + " is not a plain file (a pipe, a device or a socket): a theme holds plain files and folders only"
+                elif not e.name.lower().endswith(KINDS) and e.name != ".DS_Store":   # a Mac leaves that one in every folder
+                    return name + ": a theme holds stylesheets, pictures, fonts and video (%s)" % " ".join(KINDS)
     return ""
 
 
@@ -391,7 +405,8 @@ def left_out(rel):
     if len(parts) > 2:
         return parts[1] not in listed_ids()
     try:
-        return not (NAME.fullmatch(parts[1]) and stat.S_ISREG(os.lstat(os.path.join(THEMES_DIR, parts[1])).st_mode))
+        return not (NAME.fullmatch(parts[1]) and parts[1].lower().endswith(KINDS)
+                    and stat.S_ISREG(os.lstat(os.path.join(THEMES_DIR, parts[1])).st_mode))
     except OSError:
         return True
 
@@ -552,6 +567,11 @@ def register(app, bridge):
             index = os.path.join(target, "index.html")
             if os.path.isdir(target) and os.path.lexists(index) and not os.path.realpath(index).startswith(real_dir + os.sep):
                 raise web.HTTPNotFound()
+            if target.startswith(os.path.join(real_dir, "themes") + os.sep):
+                resp = await handler(request)
+                for k, v in SAFE_HEADERS.items():
+                    resp.headers[k] = v
+                return resp
         return await handler(request)
     if not any(getattr(m, "__name__", "") == "only_listed_themes" for m in app.middlewares):
         app.middlewares.append(only_listed_themes)

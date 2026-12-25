@@ -53,7 +53,9 @@ tv-home/web/themes/ember/        the folder's name is the theme's id: a-z, 0-9 a
 is left out whole, whether or not anything names that file: a link would stand for a file kept
 somewhere else, and the bridge serves what a link points to. Folders go three deep at most, and a
 theme has at most 500 files and folders. Their names are letters, digits, dot, dash, underscore
-and space, at most 100 long. The bridge looks every theme's folder over each time it
+and space, at most 100 long. Every file is a stylesheet, a picture, a font, a video or a note:
+`.css .json .jpg .jpeg .png .webp .gif .avif .svg .ico .woff .woff2 .ttf .otf .mp4 .webm .md .txt`.
+A folder with anything else in it (an `.html` page, a script) is left out. The bridge looks every theme's folder over each time it
 lists the themes, so a link put in later takes the theme off the list too.
 
 A theme that is left out, for this or any other reason, is left out whole: it is not in the picker,
@@ -218,6 +220,8 @@ changed `h_tv_manifest` in `bridge/server.py`, make the same change to the one i
 
 - Run code. There is no place for a script in a theme, and nothing reads one. An effect that needs
   code (particles, a canvas) belongs in this repo, reviewed, as something a theme switches on.
+- Have a file of its own opened as a page that runs code. A theme's `.svg` opened by its own address would be a page:
+  the bridge sends every file from `themes/` with `Content-Security-Policy: sandbox`, so it runs nothing.
 - Load anything from outside its folder (see `theme.css` above).
 - Change what the home does: which apps there are, who the people are, the weather's place, the
   language, any address. `home` only takes the keys in the table.
