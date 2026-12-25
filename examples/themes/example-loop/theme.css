@@ -1,0 +1,20 @@
+/* Loop: an example theme with a video behind the home (docs/THEMES.md, "A video").
+   theme.json names the video; the home plays it, muted and looping, just over its own background.
+   The page has the class th-video-on only while the video really plays, so the still below shows
+   until it does, and whenever it can not (the TV's saved copy of the home leaves videos out). */
+
+/* the still: every scene's photo becomes this theme's picture, and the cut-outs in front go */
+html.th-example-loop.theme-night .scenes .sbg { content: url(still.jpg); }
+html.th-example-loop.theme-night .scenes .fg { visibility: hidden; }
+
+/* the video is playing: the photos step aside for it, the clock stays */
+html.th-example-loop.th-video-on.theme-night .scenes .sbg,
+html.th-example-loop.th-video-on.theme-night .scenes .shade { visibility: hidden; }
+
+html.th-example-loop.theme-night .scrim { background: linear-gradient(180deg, rgba(6, 10, 28, 0.1) 40%, rgba(6, 10, 28, 0.75) 100%); }
+html.th-example-loop.theme-night .grid { background: rgba(10, 16, 40, 0.55); border-radius: 2.5rem; box-shadow: inset 0 0 0 0.0625rem rgba(160, 190, 255, 0.35); }
+html.th-example-loop.theme-night .app.focus .face { box-shadow: 0 0 0 0.25rem #a9c4ff, 0 0 2.5rem rgba(120, 160, 255, 0.7); }
+html.th-example-loop.theme-night .qbtn,
+html.th-example-loop.theme-night .people { background: rgba(10, 16, 40, 0.55); box-shadow: inset 0 0 0 0.0625rem rgba(160, 190, 255, 0.35); }
+html.th-example-loop.theme-night .qbtn.focus,
+html.th-example-loop.theme-night .people.focus { background: #a9c4ff; color: #0a1028; }

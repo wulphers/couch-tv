@@ -78,6 +78,7 @@
   var WX_NONE = { lat: null, lon: null, place: "", timezone: "auto" };
   var WXCFG = WX_NONE;
   var QUICK_ALL = ["sleep", "picture", "look", "soundscape", "screen_off", "headphones", "input", "bluetooth", "network", "tvsettings", "screensaver", "extend", "reminder"];
+  if (window.CouchThemes) QUICK_ALL.push("theme");   // this fork: the Theme button (themes.js, docs/THEMES.md)
   // The most personal photos this TV keeps (also MAX_PHOTOS in bridge/server.py and MainActivity.kt).
   var MAX_PHOTOS = 50;
   var ON_TV = false;   // served by the on-TV app (config "mode"), which can open the TV's own settings screens
@@ -1081,6 +1082,7 @@
     // a design from Couch TV Studio (design.js, docs/CONFIG.md "Design") may carry look settings of
     // its own (design.home): they win over home in config.json, Home settings still win over both
     if (typeof CouchDesign !== "undefined" && CFG.design) HOME = CouchDesign.home(HOME, CFG.design, { fromCode: DESIGN_FROM_CODE });
+    if (window.CouchThemes) HOME = window.CouchThemes.home(HOME, CFG, who);   // this fork: the theme of whoever is on the couch (themes.js)
     ON_TV = CFG.mode === "on-tv";
     ST = loadSettings();
     idbLoad();
@@ -1119,6 +1121,7 @@
     // the Loop look (start()), so the preview takes the Night look the designs are laid out for
     if (THEME === "loop" && GATE.preview) THEME = "night";
     if (THEME === "loop" && GATE.owner) THEME = "night";   // the owner's own design runs in Night too
+    if (window.CouchThemes && !/[?&]theme=[a-z]+/.test(Q)) THEME = window.CouchThemes.look(THEME);   // this fork: a theme names its look
     setLook(THEME);
     applyChristmasLook();
     GLASS = glassSetting();
@@ -4790,6 +4793,7 @@
       if (q === "sleep") return !OFFLINE || nativeSleep();
       if (q === "picture") return !OFFLINE && picShown;
       if (q === "look") return true;
+      if (q === "theme") return !!window.CouchThemes && window.CouchThemes.any();   // this fork: only with a theme installed
       if (q === "soundscape") return true;
       if (q === "headphones") return !!(TV && TV.openSettingsScreen) || (!OFFLINE && (ON_TV || btShown));
       if (q === "screen_off") return true;
@@ -4836,6 +4840,8 @@
       } else if (q === "look") {
         var nextLbl = THEME === "night" ? t("oled_look") : THEME === "oled" ? t("classic_look") : THEME === "classic" ? t("look_loop") : t("night_look");
         el.innerHTML = ICONS.look + "<span>" + esc(nextLbl) + "</span>";
+      } else if (q === "theme") {   // this fork (themes.js)
+        el.innerHTML = window.CouchThemes.button(esc);
       } else if (q === "soundscape") {
         var curSound = window.Soundscape ? window.Soundscape.current() : "off";
         var isPlaying = curSound !== "off";
@@ -5242,6 +5248,7 @@
     if (q === "sleep") openMenu();
     else if (q === "picture") togglePicture();
     else if (q === "look") toggleLook();
+    else if (q === "theme") window.CouchThemes.open();   // this fork: the theme picker (themes.js)
     else if (q === "soundscape") cycleSoundscape();
     else if (q === "headphones") openBluetoothScreen();
     else if (q === "screen_off") toggleScreenOff(true);
@@ -13157,6 +13164,9 @@
     document.addEventListener(PTR + "down", resetSmartIdle, { passive: true });
     document.addEventListener("wheel", resetSmartIdle, { passive: true });
     initSettings();
+    // this fork: themes (themes.js). It follows who is on the couch and has the Theme button's picker.
+    if (window.CouchThemes) window.CouchThemes.init({ who: function () { return who; }, people: function () { return NOBODY ? [] : PEOPLE; },
+      api: api, restart: restart, redraw: renderQuick, esc: esc });
     remindersInit();
     welcomeStart(freshTv);   // a TV never set up: the first-run welcome, over everything else
     makeitSchedule(MAKEIT_CALM);   // the Make it yours card, if it was due and never showed
