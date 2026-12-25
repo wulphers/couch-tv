@@ -196,6 +196,10 @@ class Folders(unittest.TestCase):
             (d / "icons" / "a.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'>%s</svg>" % body)
         d = make(self.dir, "svg-entity", {"name": "x"})
         (d / "a.svg").write_text("<!DOCTYPE svg [<!ENTITY x 'y'>]><svg xmlns='http://www.w3.org/2000/svg'/>")
+        for name, head in (("svg-sheet", "<?xml-stylesheet type='text/xsl' href='a.svg'?>"), ("svg-sheet-two", "<?xml version='1.0'?><?xml-stylesheet href='x.css'?>"),
+                           ("svg-latin", "<?xml version='1.0' encoding='utf-7'?>"), ("svg-spaced", "\n<?xml version='1.0'?>")):
+            d = make(self.dir, name, {"name": "x"})
+            (d / "a.svg").write_text(head + "<svg xmlns='http://www.w3.org/2000/svg'/>")
         d = make(self.dir, "svg-not", {"name": "x"})
         (d / "a.SVG").write_text("<html xmlns='http://www.w3.org/1999/xhtml'><script>1</script></html>")
         d = make(self.dir, "svg-fine", {"name": "Fine"})
@@ -228,8 +232,9 @@ class Folders(unittest.TestCase):
             self.assertEqual([t["id"] for t in self.soon()], ["ember", "svg-fine"])
         why = {line.split("themes: ")[1].split(" is left out: ")[0]: line.split(" is left out: ")[1] for line in logs.output}
         self.assertEqual(sorted(why), ["css-pipe", "hard-json", "hard-link", "has-page", "has-script", "json-endless", "json-link", "json-pipe",
-                                       "link-css", "link-deep", "link-folder", "pipe-inside", "svg-entity", "svg-handler", "svg-link",
-                                       "svg-moving", "svg-not", "svg-outside", "svg-page", "svg-script", "whole-link"])
+                                       "link-css", "link-deep", "link-folder", "pipe-inside", "svg-entity", "svg-handler", "svg-latin", "svg-link",
+                                       "svg-moving", "svg-not", "svg-outside", "svg-page", "svg-script", "svg-sheet", "svg-sheet-two", "svg-spaced",
+                                       "whole-link"])
         for name in ("hard-link", "hard-json"):
             self.assertIn("hard link", why[name])
         for name in ("has-page", "has-script"):

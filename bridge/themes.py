@@ -168,7 +168,11 @@ def svg_problem(text):
     import xml.etree.ElementTree as ET
     if _CSS_CONTROL.search(text):
         return "it has control characters in it"
-    body = re.sub(r"\A\ufeff?\s*<\?xml[^>]*\?>", "", text, count=1)
+    # only the XML declaration itself, and only one that says UTF-8 or nothing: <?xml-stylesheet ...?>
+    # starts with the same letters and is a way to load a stylesheet (XSLT runs script), and another
+    # encoding would have the browser read other text than was checked here
+    body = re.sub(r"\A\ufeff?<\?xml\s+version\s*=\s*[\"']1\.[01][\"'](?:\s+encoding\s*=\s*[\"']utf-8[\"'])?"
+                  r"(?:\s+standalone\s*=\s*[\"'](?:yes|no)[\"'])?\s*\?>", "", text, count=1, flags=re.I)
     low = body.lower()
     for bad, why in (("<!doctype", "a DOCTYPE"), ("<!entity", "an ENTITY"), ("<?", "a processing instruction"), ("<![", "a CDATA section")):
         if bad in low:
