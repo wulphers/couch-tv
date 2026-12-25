@@ -43,6 +43,9 @@ CSS_REFUSED = [
     ".a { background: url(/etc/x); }",
     ".a { background: url(../x.png); }",
     ".a { background: u\\72l(http\\3a //e.example); }",         # escapes, as a browser reads them
+    ".a { background: u\\72\r\nl(http\\3a\r\n//e.example/x.png); }",   # ... with the line end a browser reads as one
+    "@\\69\r\nmport 'x.css';",
+    ".a { background: u\\72\rl(http\\3a\f//e.example/x.png); }",
     ".a { background: URL( \"HTTPS://e.example\" ); }",
     ".a { background: url(http:e.example/x); }",               # no slashes: still another place from an https page
     ".a { background: image-set(\"x.png\" 1x); }",
@@ -439,6 +442,14 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.status, 200, await r.text())
                 listed = sorted(f["path"] for f in (await r.json())["files"] if f["path"].startswith("themes/"))
                 self.assertEqual(listed, ["themes/README.md", "themes/ember/bg.jpg", "themes/ember/theme.css", "themes/ember/theme.json"])
+                inside = web_dir.rstrip("/")      # a rest that is a whole path: the handler joins it as one
+                for path in ("/tv/" + inside + "/themes/linked/", "/tv/" + inside + "/themes/linked", "/tv/" + inside + "/themes/linked/link.png",
+                             "/tv/" + inside + "/extras/", "/tv//" + inside + "/themes/linked/", "/tv/" + os.path.realpath(inside) + "/themes/linked/"):
+                    r = await client.get(path)
+                    body = await r.read()
+                    self.assertIn(r.status, (403, 404), path)
+                    self.assertNotIn(b"OUTSIDE", body, path)
+                    self.assertNotEqual(body, b"PHOTO", path)
                 for path, status in (("/tv/themes/ember/bg.jpg", 200), ("/tv/themes/README.md", 200), ("/tv/backgrounds/family.jpg", 200),
                                      ("/tv/themes/linked/link.png", 404), ("/tv/themes/linked/theme.css", 404), ("/tv/themes/linked/bg.jpg", 404),
                                      ("/tv/themes/Not%20An%20Id/theme.css", 404), ("/tv/themes/ember/../linked/link.png", 404),

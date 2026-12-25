@@ -214,6 +214,10 @@ def css_problem(text):
     characters are refused so the TV's browser can not be told to read the same bytes another way."""
     if _CSS_CONTROL.search(text):
         return "it has control characters in it: a stylesheet is plain UTF-8 text"
+    # line ends as the browser makes them before it reads anything else: CR LF, CR and FF are one
+    # LF. Without this, "\\72" + CR LF is read here as an escape, a CR and a stray LF, and by the
+    # browser as the escape alone: u\\72 CR LF l( is url( there and was not here.
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n")
     low = _css_unescape(text).lower()
     if _CSS_CONTROL.search(low):
         return "it has control characters in it: a stylesheet is plain UTF-8 text"
@@ -496,16 +500,20 @@ def register(app, bridge):
     async def only_listed_themes(request, handler):
         path = request.path
         if path.startswith("/tv/"):
-            target = os.path.normpath(os.path.join(web_dir, path[4:].lstrip("/")))
-            if target.startswith(web_dir + os.sep) and left_out(os.path.relpath(target, web_dir).replace(os.sep, "/")):
-                raise web.HTTPNotFound()
+            # The file the handler will open, worked out exactly as static_handler works it out (the
+            # same join: a rest that starts with / is taken as a whole path, as os.path.join takes
+            # it), judged twice: by its name, and by where it really is once links are followed.
+            joined = os.path.join(web_dir, path[4:])
+            real_dir = os.path.realpath(web_dir)
+            for base, target in ((web_dir, os.path.normpath(joined)), (real_dir, os.path.realpath(joined))):
+                if target.startswith(base + os.sep) and left_out(os.path.relpath(target, base).replace(os.sep, "/")):
+                    raise web.HTTPNotFound()
             # static_handler answers a folder's address with its index.html and does not look again
             # at where that is: a link by that name is followed out of the TV home's folder. Any folder.
+            target = os.path.realpath(joined)
             index = os.path.join(target, "index.html")
-            if (target == web_dir or target.startswith(web_dir + os.sep)) and os.path.isdir(target) and os.path.lexists(index):
-                real = os.path.realpath(web_dir)
-                if not os.path.realpath(index).startswith(real + os.sep):
-                    raise web.HTTPNotFound()
+            if os.path.isdir(target) and os.path.lexists(index) and not os.path.realpath(index).startswith(real_dir + os.sep):
+                raise web.HTTPNotFound()
         return await handler(request)
     if not any(getattr(m, "__name__", "") == "only_listed_themes" for m in app.middlewares):
         app.middlewares.append(only_listed_themes)
