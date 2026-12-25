@@ -52,7 +52,8 @@ tv-home/web/themes/ember/        the folder's name is the theme's id: a-z, 0-9 a
 **Plain files and folders only.** A theme folder with a link in it (a symlink), a pipe or a device
 is left out whole, whether or not anything names that file: a link would stand for a file kept
 somewhere else, and the bridge serves what a link points to. Folders go three deep at most, and a
-theme has at most 500 files and folders. The bridge looks every theme's folder over each time it
+theme has at most 500 files and folders. Their names are letters, digits, dot, dash, underscore
+and space, at most 100 long. The bridge looks every theme's folder over each time it
 lists the themes, so a link put in later takes the theme off the list too.
 
 A theme that is left out, for this or any other reason, is left out whole: it is not in the picker,

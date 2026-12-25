@@ -413,6 +413,20 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
         os.symlink("../../backgrounds/family.jpg", linked / "link.png")
         os.symlink("nowhere.png", linked / "broken.png")          # a link to nothing stopped the whole list
         make(tdir, "Not An Id", {"name": "x"})
+        # a folder's own address: static_handler answers it with the index.html in it, wherever that points
+        secret = Path(web_dir).parent / (Path(web_dir).name + "-outside.txt")
+        secret.write_text("OUTSIDE")
+        self.addCleanup(secret.unlink)
+        os.symlink(secret, linked / "index.html")
+        os.makedirs(os.path.join(web_dir, "extras"))
+        os.symlink(secret, os.path.join(web_dir, "extras", "index.html"))      # not a theme at all: the same hole
+        os.symlink(secret, os.path.join(tdir, "loose-link.txt"))
+        with open(os.fsencode(tdir) + b"/\xff.txt", "wb") as f:                # a name the manifest can not write
+            f.write(b"x")
+        odd = make(tdir, "odd-name", {"name": "x"})
+        with open(os.fsencode(str(odd)) + b"/\xff.png", "wb") as f:
+            f.write(b"x")
+        make(tdir, "odd-name-two", {"name": "x"}, files=["a\nb.png"])
         from aiohttp.test_utils import TestClient, TestServer
         with patch.object(themes, "THEMES_DIR", tdir), patch.object(self.server, "LAUNCHER_DIR", web_dir):
             themes._cache.update(sig=None, list=[])
@@ -429,10 +443,17 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
                                      ("/tv/themes/linked/link.png", 404), ("/tv/themes/linked/theme.css", 404), ("/tv/themes/linked/bg.jpg", 404),
                                      ("/tv/themes/Not%20An%20Id/theme.css", 404), ("/tv/themes/ember/../linked/link.png", 404),
                                      ("/tv//themes/linked/link.png", 404), ("/tv/./themes/linked/link.png", 404),
-                                     ("/tv/themes/%6cinked/link.png", 404), ("/tv/themes//linked/link.png", 404)):
+                                     ("/tv/themes/%6cinked/link.png", 404), ("/tv/themes//linked/link.png", 404),
+                                     ("/tv/themes/linked/", 404), ("/tv/themes/linked", 404), ("/tv/themes/linked/index.html", 404),
+                                     ("/tv/themes/./linked/", 404), ("/tv/themes/ember/../linked", 404), ("/tv/themes/Not%20An%20Id/", 404),
+                                     ("/tv/extras/", 404), ("/tv/extras", 404), ("/tv/themes/loose-link.txt", 404),
+                                     ("/tv/themes/odd-name/theme.css", 404), ("/tv/themes/ember/", 404), ("/tv/", 200),
+                                     ("/tv/themes/", 200)):     # the home's own page, as for any address that is no file
                     r = await client.get(path)
                     self.assertIn(r.status, (status, 403) if status == 404 else (status,), path)
-                    self.assertNotEqual(await r.read(), b"PHOTO" if "linked" in path else b"", path)
+                    body = await r.read()
+                    self.assertNotEqual(body, b"PHOTO" if "linked" in path else b"", path)
+                    self.assertNotIn(b"OUTSIDE", body, path)
             finally:
                 await client.close()
 

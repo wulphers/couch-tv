@@ -47,6 +47,8 @@ VIDEO = (".mp4", ".webm")
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 # a file inside the theme's own folder: no "..", no leading dot or slash, at most three folders deep
 FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*){0,3}")
+# a file's or folder's own name, anywhere in a theme: what every program on the way to the TV reads the same
+NAME = re.compile(r"[A-Za-z0-9._ -]{1,100}")
 PKG = re.compile(r"[A-Za-z0-9_.]{1,200}")
 TILES = ("gear", "more", "inputs", "screen")
 LOOKS = ("night", "oled", "classic")
@@ -87,8 +89,9 @@ def tree_problem(folder):
     somewhere else: the stylesheet could name it, and server.py's static_handler serves what a link
     points to, anywhere in the TV home's folder. A pipe or a device is not a file at all: opening a
     pipe waits for ever, and a device has no end to read to. So none of them is let in, whether or
-    not anything names it. The walk is short on purpose: at most MAX_FILES names, MAX_DEPTH folders
-    deep."""
+    not anything names it. Names are plain too (NAME): server.py's h_tv_manifest stops, for every
+    TV, on a name that is not UTF-8. The walk is short on purpose: at most MAX_FILES names,
+    MAX_DEPTH folders deep."""
     count = 0
     todo = [(folder, 0, "")]
     while todo:
@@ -99,6 +102,8 @@ def tree_problem(folder):
                 if count > MAX_FILES:
                     return "it has more than %d files and folders" % MAX_FILES
                 name = _shown(rel + e.name)
+                if not NAME.fullmatch(e.name):
+                    return name + ": names in a theme are letters, digits, dot, dash, underscore and space, at most 100"
                 if e.is_symlink():
                     return name + " is a link: a theme holds plain files and folders only"
                 if e.is_dir(follow_symlinks=False):
@@ -371,11 +376,20 @@ def listed_ids():
 
 
 def left_out(rel):
-    """True for a file in the folder of a theme that is not on the list (rel: its path inside the TV
-    home's folder, "themes/<id>/..."). Such a file is not served and is not in the TV's saved copy:
-    leaving a theme out means all of it, not only its name in the picker."""
+    """True for what the TV home must not hand out from themes/ (rel: a path inside the TV home's
+    folder). A theme that is not on the list is left out whole: its files, and its folder too,
+    since server.py's static_handler answers a folder's address with the index.html in it, wherever
+    a link by that name points. Directly in themes/ only a plain file with a plain name (the
+    README) is let through; a folder's own address is never needed, a listed theme's neither."""
     parts = rel.split("/")
-    return len(parts) > 2 and parts[0] == "themes" and parts[1] not in listed_ids()
+    if parts[0] != "themes" or len(parts) < 2:
+        return False
+    if len(parts) > 2:
+        return parts[1] not in listed_ids()
+    try:
+        return not (NAME.fullmatch(parts[1]) and stat.S_ISREG(os.lstat(os.path.join(THEMES_DIR, parts[1])).st_mode))
+    except OSError:
+        return True
 
 
 def _saved():
@@ -485,6 +499,13 @@ def register(app, bridge):
             target = os.path.normpath(os.path.join(web_dir, path[4:].lstrip("/")))
             if target.startswith(web_dir + os.sep) and left_out(os.path.relpath(target, web_dir).replace(os.sep, "/")):
                 raise web.HTTPNotFound()
+            # static_handler answers a folder's address with its index.html and does not look again
+            # at where that is: a link by that name is followed out of the TV home's folder. Any folder.
+            index = os.path.join(target, "index.html")
+            if (target == web_dir or target.startswith(web_dir + os.sep)) and os.path.isdir(target) and os.path.lexists(index):
+                real = os.path.realpath(web_dir)
+                if not os.path.realpath(index).startswith(real + os.sep):
+                    raise web.HTTPNotFound()
         return await handler(request)
     if not any(getattr(m, "__name__", "") == "only_listed_themes" for m in app.middlewares):
         app.middlewares.append(only_listed_themes)
