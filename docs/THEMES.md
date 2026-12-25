@@ -55,7 +55,15 @@ somewhere else, and the bridge serves what a link points to. Folders go three de
 theme has at most 500 files and folders. Their names are letters, digits, dot, dash, underscore
 and space, at most 100 long. Every file is a stylesheet, a picture, a font, a video or a note:
 `.css .json .jpg .jpeg .png .webp .gif .avif .svg .ico .woff .woff2 .ttf .otf .mp4 .webm .md .txt`.
-A folder with anything else in it (an `.html` page, a script) is left out. The bridge looks every theme's folder over each time it
+A folder with anything else in it (an `.html` page, a script) is left out.
+
+**An `.svg` is a plain drawing.** It is the one kind of picture that can hold script, and the TV's
+saved copy would open it as a page. So an `.svg` in a theme may hold shapes, text, gradients,
+clip paths, masks, patterns, filters and a `<style>`; no `<script>`, `<a>`, `<image>`,
+`<foreignObject>` or animation, no `on...` attribute, no `DOCTYPE`, and links only to an id in the
+same file (`<use href="#id">`, `fill="url(#id)"`). At most 512 KB. Export "plain SVG" from a drawing
+program. A file kept under a second name somewhere else (a hard link) is not a theme's own file,
+and leaves the theme out as a link does. The bridge looks every theme's folder over each time it
 lists the themes, so a link put in later takes the theme off the list too.
 
 A theme that is left out, for this or any other reason, is left out whole: it is not in the picker,

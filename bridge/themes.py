@@ -102,7 +102,9 @@ def tree_problem(folder):
     points to, anywhere in the TV home's folder. A pipe or a device is not a file at all: opening a
     pipe waits for ever, and a device has no end to read to. So none of them is let in, whether or
     not anything names it. Names are plain too (NAME): server.py's h_tv_manifest stops, for every
-    TV, on a name that is not UTF-8. The walk is short on purpose: at most MAX_FILES names,
+    TV, on a name that is not UTF-8. A file with a second name elsewhere (a hard link) is the same
+    file as one outside the theme, so it is not let in either, and an .svg is read through
+    (svg_problem): it is the one kind of picture that can hold script. The walk is short on purpose: at most MAX_FILES names,
     MAX_DEPTH folders deep."""
     count = 0
     todo = [(folder, 0, "")]
@@ -126,7 +128,96 @@ def tree_problem(folder):
                     return name + " is not a plain file (a pipe, a device or a socket): a theme holds plain files and folders only"
                 elif not e.name.lower().endswith(KINDS) and e.name != ".DS_Store":   # a Mac leaves that one in every folder
                     return name + ": a theme holds stylesheets, pictures, fonts and video (%s)" % " ".join(KINDS)
+                else:
+                    st = e.stat(follow_symlinks=False)
+                    if st.st_nlink != 1:
+                        return name + " has a second name somewhere else (a hard link): a theme holds its own files only"
+                    if e.name.lower().endswith(".svg"):
+                        problem = _svg_file_problem(path, e.name, st)
+                        if problem:
+                            return name + ": " + problem
     return ""
+
+
+MAX_SVG = 512 * 1024
+_SVG_NS = "{http://www.w3.org/2000/svg}"
+_XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
+# what a drawing is made of: shapes, text, gradients, masks, filters. Nothing that runs (script),
+# holds another document (foreignObject, image, iframe), goes somewhere (a) or changes an
+# attribute over time (animate, set: they can write a link).
+_SVG_PARTS = frozenset("""svg g defs symbol use path rect circle ellipse line polyline polygon text tspan title desc
+    metadata linearGradient radialGradient stop clipPath mask pattern filter style feGaussianBlur feOffset feBlend
+    feColorMatrix feComposite feFlood feMerge feMergeNode feDropShadow feTurbulence feDisplacementMap feMorphology
+    feComponentTransfer feFuncR feFuncG feFuncB feFuncA""".split())
+# namespaces a drawing program leaves its own notes in: a browser does nothing with them
+_SVG_NOTES = ("{http://www.inkscape.org/namespaces/inkscape}", "{http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd}",
+              "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}", "{http://purl.org/dc/elements/1.1/}",
+              "{http://creativecommons.org/ns#}", "{http://www.w3.org/XML/1998/namespace}")
+_SVG_ID = re.compile(r"#[A-Za-z0-9_.:-]+")
+_svg_seen = {}           # (path, size, mtime, inode) -> svg_problem's answer, so a file is read once
+
+
+def svg_problem(text):
+    """Why an .svg is not used, in words, or "" when it is a plain drawing.
+
+    An .svg is a document: opened by its own address it runs any script in it, from the address of
+    the TV home (on the bridge, and in the TV's saved copy, which sends no headers of its own). So
+    a theme's .svg may hold only what a drawing is made of. This is a list of what is allowed, not
+    of what is not: the parts in _SVG_PARTS, no attribute that starts with "on", links only to an
+    id in the same file, styles that pass css_problem."""
+    import xml.etree.ElementTree as ET
+    if _CSS_CONTROL.search(text):
+        return "it has control characters in it"
+    body = re.sub(r"\A\ufeff?\s*<\?xml[^>]*\?>", "", text, count=1)
+    low = body.lower()
+    for bad, why in (("<!doctype", "a DOCTYPE"), ("<!entity", "an ENTITY"), ("<?", "a processing instruction"), ("<![", "a CDATA section")):
+        if bad in low:
+            return "it has %s in it: a theme's .svg is a plain drawing" % why
+    try:
+        root = ET.fromstring(body)
+    except Exception:
+        return "it is not well formed XML"
+    if root.tag != _SVG_NS + "svg":
+        return "it is not an <svg> drawing"
+    for el in root.iter():
+        tag = el.tag if isinstance(el.tag, str) else ""
+        if tag.startswith(_SVG_NOTES):
+            pass
+        elif not tag.startswith(_SVG_NS) or tag[len(_SVG_NS):] not in _SVG_PARTS:
+            return "it has <%s> in it: a theme's .svg is a plain drawing (shapes, text, gradients, masks, filters)" % _shown(tag.rpartition("}")[2])
+        if tag == _SVG_NS + "style":
+            problem = css_problem(el.text or "") or ("it has parts inside <style>" if len(el) else "")
+            if problem:
+                return "its <style>: " + problem
+        for name, value in el.attrib.items():
+            local = name.rpartition("}")[2].lower()
+            if local.startswith("on"):
+                return "it has the attribute %s: a theme's .svg runs nothing" % _shown(local)
+            if local == "href" or name == _XLINK_HREF:
+                if not (name in ("href", _XLINK_HREF) and tag == _SVG_NS + "use" and _SVG_ID.fullmatch(value.strip())):
+                    return "it has a link in it (href): only <use href=\"#id\"> is allowed"
+                continue
+            if local == "src":
+                return "it has the attribute src"
+            flat = _css_unescape(value).lower()
+            if "javascript:" in re.sub(r"\s+", "", flat) or css_problem(value) or re.search(r"url\(\s*(?:[\"']\s*)?(?![#\"'])", flat):
+                return "its attribute %s names something outside the drawing" % _shown(local)
+    return ""
+
+
+def _svg_file_problem(folder, name, st):
+    """svg_problem for one file in a theme, remembered until the file changes."""
+    key = (os.path.join(folder, name), st.st_size, st.st_mtime_ns, st.st_ino)
+    if key not in _svg_seen:
+        if len(_svg_seen) > 4000:
+            _svg_seen.clear()
+        try:
+            _svg_seen[key] = svg_problem(_text(folder, name, MAX_SVG))
+        except Refused as e:
+            _svg_seen[key] = str(e)
+        except UnicodeDecodeError:
+            _svg_seen[key] = "it is not UTF-8 text"
+    return _svg_seen[key]
 
 
 def _text(folder, name, limit):
@@ -148,6 +239,8 @@ def _text(folder, name, limit):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise Refused(name + " is not a plain file")
+        if st.st_nlink != 1:
+            raise Refused(name + " has a second name somewhere else (a hard link)")
         if st.st_size > limit:
             raise Refused(name + " is too big")
         parts, got = [], 0
@@ -405,8 +498,8 @@ def left_out(rel):
     if len(parts) > 2:
         return parts[1] not in listed_ids()
     try:
-        return not (NAME.fullmatch(parts[1]) and parts[1].lower().endswith(KINDS)
-                    and stat.S_ISREG(os.lstat(os.path.join(THEMES_DIR, parts[1])).st_mode))
+        st = os.lstat(os.path.join(THEMES_DIR, parts[1]))      # a note (the README), its own file, nothing else
+        return not (NAME.fullmatch(parts[1]) and parts[1].lower().endswith((".md", ".txt")) and stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
     except OSError:
         return True
 

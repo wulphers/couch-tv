@@ -84,7 +84,7 @@ def make(folder, theme_id, meta=None, css=".a { color: red; }", files=()):
         (d / "theme.css").write_text(css, encoding="utf-8")
     for f in files:
         (d / f).parent.mkdir(parents=True, exist_ok=True)
-        (d / f).write_bytes(b"x")
+        (d / f).write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>" if f.lower().endswith(".svg") else b"x")
     return d
 
 
@@ -183,7 +183,25 @@ class Folders(unittest.TestCase):
         # a file that is not a stylesheet, a picture, a font or a video: a page or a script of its own
         make(self.dir, "has-script", {"name": "x"}, files=["evil.js"])
         make(self.dir, "has-page", {"name": "x"}, files=["icons/a.svg", "icons/more/index.HTML"])
-        # a link the stylesheet names: server.py would serve what it points to, from outside the theme
+        # a second name for a file kept outside (a hard link): a plain file to look at, and not the theme's own
+        d = make(self.dir, "hard-link", {"name": "x"})
+        os.link(outside, d / "leak.txt")
+        d = make(self.dir, "hard-json", None)
+        os.link(make(elsewhere, "other", {"name": "x"}) / "theme.json", d / "theme.json")
+        # the one kind of picture that can hold script
+        for name, body in (("svg-script", "<script>1</script>"), ("svg-handler", "<g onload='x()'/>"), ("svg-link", "<a href='javascript:1'/>"),
+                           ("svg-outside", "<use href='other.svg#a'/>"), ("svg-page", "<foreignObject/>"), ("svg-moving", "<set attributeName='href' to='javascript:1'/>")):
+            d = make(self.dir, name, {"name": "x"})
+            (d / "icons").mkdir()
+            (d / "icons" / "a.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'>%s</svg>" % body)
+        d = make(self.dir, "svg-entity", {"name": "x"})
+        (d / "a.svg").write_text("<!DOCTYPE svg [<!ENTITY x 'y'>]><svg xmlns='http://www.w3.org/2000/svg'/>")
+        d = make(self.dir, "svg-not", {"name": "x"})
+        (d / "a.SVG").write_text("<html xmlns='http://www.w3.org/1999/xhtml'><script>1</script></html>")
+        d = make(self.dir, "svg-fine", {"name": "Fine"})
+        (d / "a.svg").write_text("<?xml version='1.0' encoding='UTF-8'?>\n<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 4 4'>"
+                                 "<defs><linearGradient id='g'><stop offset='0' stop-color='#f00'/></linearGradient><path id='p' d='M0 0h4v4z'/></defs>"
+                                 "<style>.a { fill: url(#g); }</style><use xlink:href='#p' class='a'/><path d='M0 0' fill=\"url('#g')\" style='stroke:url(#g)'/></svg>")
         d = make(self.dir, "link-css", {"name": "x"}, css=".a { background: url(link.jpg); }")
         os.symlink(outside, d / "link.jpg")
         # a link nobody names, two folders down, to a file of the theme's own
@@ -207,10 +225,13 @@ class Folders(unittest.TestCase):
         # the theme's folder itself a link to a theme kept somewhere else
         os.symlink(make(elsewhere, "real", {"name": "x"}), Path(self.dir) / "whole-link")
         with self.assertLogs("bridge", level="WARNING") as logs:
-            self.assertEqual([t["id"] for t in self.soon()], ["ember"])
+            self.assertEqual([t["id"] for t in self.soon()], ["ember", "svg-fine"])
         why = {line.split("themes: ")[1].split(" is left out: ")[0]: line.split(" is left out: ")[1] for line in logs.output}
-        self.assertEqual(sorted(why), ["css-pipe", "has-page", "has-script", "json-endless", "json-link", "json-pipe", "link-css",
-                                       "link-deep", "link-folder", "pipe-inside", "whole-link"])
+        self.assertEqual(sorted(why), ["css-pipe", "hard-json", "hard-link", "has-page", "has-script", "json-endless", "json-link", "json-pipe",
+                                       "link-css", "link-deep", "link-folder", "pipe-inside", "svg-entity", "svg-handler", "svg-link",
+                                       "svg-moving", "svg-not", "svg-outside", "svg-page", "svg-script", "whole-link"])
+        for name in ("hard-link", "hard-json"):
+            self.assertIn("hard link", why[name])
         for name in ("has-page", "has-script"):
             self.assertIn("stylesheets, pictures, fonts and video", why[name])
         for name in ("link-css", "link-deep", "link-folder", "json-link", "json-endless"):
@@ -268,7 +289,7 @@ class Folders(unittest.TestCase):
 
         class Small:
             def __init__(self, st):
-                self.st_mode, self.st_size = st.st_mode, 1
+                self.st_mode, self.st_size, self.st_nlink = st.st_mode, 1, 1
         with patch.object(themes.os, "fstat", lambda fd: Small(real_fstat(fd))), self.assertRaisesRegex(themes.Refused, "too big"):
             themes._text(str(d), "theme.css", 50)
 
@@ -438,7 +459,12 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
         page = make(tdir, "with-a-page", {"name": "x"})                # a page of its own would run script from this address
         (page / "payload.html").write_text("<script>fetch('/tv/config.js')</script>")
         make(tdir, "no-ending", {"name": "x"}, files=["payload"])
-        (Path(tdir) / "ember" / "mark.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>")
+        (Path(tdir) / "ember" / "mark.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'><path d='M0 0h4v4z'/></svg>")
+        scripted = make(tdir, "scripted-svg", {"name": "x"})          # the TV's saved copy sends no headers: no script gets that far
+        (scripted / "mark.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'><script>fetch('/tv/config.js')</script></svg>")
+        hard = make(tdir, "hard-link", {"name": "x"})                  # the same file as one outside the theme, by a second name
+        os.link(secret, hard / "leak.txt")
+        os.link(secret, os.path.join(tdir, "loose-leak.txt"))
         Path(tdir, "loose.html").write_text("<script>1</script>")
         deep = make(tdir, "deep", {"name": "x"})                       # left out at four folders; the list must not walk it
         here = os.getcwd()
@@ -469,7 +495,8 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(r.headers.get("Content-Security-Policy", "").startswith("sandbox;"), path)
                     self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff", path)
                 self.assertNotIn("Content-Security-Policy", (await client.get("/tv/index.html")).headers)
-                for path in ("/tv/themes/with-a-page/payload.html", "/tv/themes/with-a-page/theme.css", "/tv/themes/no-ending/payload", "/tv/themes/loose.html"):
+                for path in ("/tv/themes/with-a-page/payload.html", "/tv/themes/with-a-page/theme.css", "/tv/themes/no-ending/payload", "/tv/themes/loose.html",
+                             "/tv/themes/scripted-svg/mark.svg", "/tv/themes/hard-link/leak.txt", "/tv/themes/hard-link/theme.css", "/tv/themes/loose-leak.txt"):
                     self.assertEqual((await client.get(path)).status, 404, path)
                 inside = web_dir.rstrip("/")      # a rest that is a whole path: the handler joins it as one
                 for path in ("/tv/" + inside + "/themes/linked/", "/tv/" + inside + "/themes/linked", "/tv/" + inside + "/themes/linked/link.png",
