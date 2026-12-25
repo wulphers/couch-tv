@@ -109,6 +109,7 @@ class Folders(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         themes._cache.update(sig=None, list=[])
+        themes._listed.update(at=0.0)
 
     def ids(self):
         return [t["id"] for t in themes.installed()]
@@ -302,6 +303,7 @@ class WhoUsesWhich(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         themes._cache.update(sig=None, list=[])
+        themes._listed.update(at=0.0)
         make(self.dir, "ember", {"name": "Ember"})
         make(self.dir, "mono", {"name": "Mono"})
 
@@ -349,6 +351,7 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
             p.start()
             self.addCleanup(p.stop)
         themes._cache.update(sig=None, list=[])
+        themes._listed.update(at=0.0)
         make(self.dir, "ember", {"name": "Ember", "video": "loop.mp4"}, files=["loop.mp4"])
         self.client = TestClient(TestServer(server.make_app()))
         await self.client.start_server()
@@ -391,8 +394,47 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t["id"] for t in cfg["themes"]["list"]], ["ember"])
         # and a bridge that starts with one there starts
         themes._cache.update(sig=None, list=[])
+        themes._listed.update(at=0.0)
         with self.assertLogs("bridge", level="WARNING"):
             self.assertIsNotNone(await asyncio.wait_for(asyncio.to_thread(self.server.make_app), 10))
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "needs links")
+    async def test_a_theme_that_is_left_out_is_left_out_whole(self):
+        """Not in the picker's list, not in the TV's saved copy, not served."""
+        web_dir = tempfile.mkdtemp(prefix="couchtv-themes-home-")
+        self.addCleanup(shutil.rmtree, web_dir, True)
+        os.makedirs(os.path.join(web_dir, "backgrounds"))
+        Path(web_dir, "index.html").write_text("<html></html>")
+        Path(web_dir, "backgrounds", "family.jpg").write_bytes(b"PHOTO")
+        tdir = os.path.join(web_dir, "themes")
+        make(tdir, "ember", {"name": "Ember"}, files=["bg.jpg"])
+        Path(tdir, "README.md").write_text("themes go here")
+        linked = make(tdir, "linked", {"name": "x"}, files=["bg.jpg"])
+        os.symlink("../../backgrounds/family.jpg", linked / "link.png")
+        os.symlink("nowhere.png", linked / "broken.png")          # a link to nothing stopped the whole list
+        make(tdir, "Not An Id", {"name": "x"})
+        from aiohttp.test_utils import TestClient, TestServer
+        with patch.object(themes, "THEMES_DIR", tdir), patch.object(self.server, "LAUNCHER_DIR", web_dir):
+            themes._cache.update(sig=None, list=[])
+            themes._listed.update(at=0.0)
+            client = TestClient(TestServer(self.server.make_app()))
+            await client.start_server()
+            try:
+                self.assertEqual([t["id"] for t in themes.installed()], ["ember"])
+                r = await client.get("/tv/manifest.json")
+                self.assertEqual(r.status, 200, await r.text())
+                listed = sorted(f["path"] for f in (await r.json())["files"] if f["path"].startswith("themes/"))
+                self.assertEqual(listed, ["themes/README.md", "themes/ember/bg.jpg", "themes/ember/theme.css", "themes/ember/theme.json"])
+                for path, status in (("/tv/themes/ember/bg.jpg", 200), ("/tv/themes/README.md", 200), ("/tv/backgrounds/family.jpg", 200),
+                                     ("/tv/themes/linked/link.png", 404), ("/tv/themes/linked/theme.css", 404), ("/tv/themes/linked/bg.jpg", 404),
+                                     ("/tv/themes/Not%20An%20Id/theme.css", 404), ("/tv/themes/ember/../linked/link.png", 404),
+                                     ("/tv//themes/linked/link.png", 404), ("/tv/./themes/linked/link.png", 404),
+                                     ("/tv/themes/%6cinked/link.png", 404), ("/tv/themes//linked/link.png", 404)):
+                    r = await client.get(path)
+                    self.assertIn(r.status, (status, 403) if status == 404 else (status,), path)
+                    self.assertNotEqual(await r.read(), b"PHOTO" if "linked" in path else b"", path)
+            finally:
+                await client.close()
 
     async def test_a_themes_video_is_not_copied_to_the_tv(self):
         self.assertTrue(self.server.offline_skips("themes/ember/loop.mp4"))

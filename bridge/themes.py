@@ -27,6 +27,7 @@ import re
 import stat
 import tempfile
 import threading
+import time
 
 import config
 
@@ -67,6 +68,7 @@ HOME_RULES = {
 
 _lock = threading.Lock()
 _cache = {"sig": None, "list": []}
+_listed = {"at": 0.0, "ids": frozenset()}   # listed_ids(): for a second or two
 
 
 class Refused(Exception):
@@ -358,6 +360,24 @@ def installed():
     return [dict(t) for t in out]
 
 
+def listed_ids():
+    """The ids of the themes on the list, kept for two seconds: asked once for every file the TV
+    home serves from themes/ and for every file in the TV's saved copy, which is too often to look
+    every folder over each time."""
+    now = time.monotonic()
+    if now - _listed["at"] > 2 or _listed["at"] == 0:
+        _listed["ids"], _listed["at"] = frozenset(t["id"] for t in installed()), now
+    return _listed["ids"]
+
+
+def left_out(rel):
+    """True for a file in the folder of a theme that is not on the list (rel: its path inside the TV
+    home's folder, "themes/<id>/..."). Such a file is not served and is not in the TV's saved copy:
+    leaving a theme out means all of it, not only its name in the picker."""
+    parts = rel.split("/")
+    return len(parts) > 2 and parts[0] == "themes" and parts[1] not in listed_ids()
+
+
 def _saved():
     try:
         with open(PICKS, encoding="utf-8") as f:
@@ -442,13 +462,32 @@ def register(app, bridge):
 
     # A theme's video is streamed, never copied to the TV: the saved copy of the home (h_tv_manifest)
     # leaves it out, as it leaves out the Loop look's. With this computer off a theme shows its still.
+    # The files of a theme that is not on the list are left out as well (left_out): h_tv_manifest
+    # walks the whole folder, and would hand every TV a link's target, or stop on a link to nothing.
     if not getattr(bridge.offline_skips, "with_themes", False):
         upstream_skips = bridge.offline_skips
 
         def offline_skips(rel):
-            return upstream_skips(rel) or (rel.startswith("themes/") and rel.endswith(VIDEO))
+            return upstream_skips(rel) or (rel.startswith("themes/") and (rel.endswith(VIDEO) or left_out(rel)))
         offline_skips.with_themes = True
         bridge.offline_skips = offline_skips
+
+    # ... and they are not served either. static_handler serves any file in the TV home's folder, a
+    # link's target included. The path is judged as the file it names (dots and doubled slashes
+    # worked out), by where that file sits, not by what a link there points to.
+    from aiohttp import web   # here, not at the top: scripts/theme.py uses this file without the bridge's packages
+    web_dir = os.path.normpath(bridge.LAUNCHER_DIR)
+
+    @web.middleware
+    async def only_listed_themes(request, handler):
+        path = request.path
+        if path.startswith("/tv/"):
+            target = os.path.normpath(os.path.join(web_dir, path[4:].lstrip("/")))
+            if target.startswith(web_dir + os.sep) and left_out(os.path.relpath(target, web_dir).replace(os.sep, "/")):
+                raise web.HTTPNotFound()
+        return await handler(request)
+    if not any(getattr(m, "__name__", "") == "only_listed_themes" for m in app.middlewares):
+        app.middlewares.append(only_listed_themes)
 
     app.router.add_get("/api/themes", h_get)
     app.router.add_post("/api/themes", h_set)

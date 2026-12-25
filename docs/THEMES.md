@@ -55,6 +55,9 @@ somewhere else, and the bridge serves what a link points to. Folders go three de
 theme has at most 500 files and folders. The bridge looks every theme's folder over each time it
 lists the themes, so a link put in later takes the theme off the list too.
 
+A theme that is left out, for this or any other reason, is left out whole: it is not in the picker,
+its files are not in the TV's saved copy, and the bridge answers "not found" for them.
+
 ### theme.json
 
 Every key but `name` is optional. Anything not in this table is left out, without an error.
