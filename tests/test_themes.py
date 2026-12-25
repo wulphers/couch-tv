@@ -84,7 +84,7 @@ def make(folder, theme_id, meta=None, css=".a { color: red; }", files=()):
         (d / "theme.css").write_text(css, encoding="utf-8")
     for f in files:
         (d / f).parent.mkdir(parents=True, exist_ok=True)
-        (d / f).write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>" if f.lower().endswith(".svg") else b"x")
+        (d / f).write_bytes(b"x")
     return d
 
 
@@ -137,21 +137,21 @@ class Folders(unittest.TestCase):
                      # wrong kinds, wrong values, and keys a theme has no business setting
                      "scene_seconds": "20", "dock": "sideways", "clock_seconds": 1, "glass_amount": 9, "icon_set": ["line"],
                      "video_url": "https://e.example/a.mp4", "language": "de", "hide_packages": ["com.x"], "apps": {}},
-            "icons": {"com.netflix.ninja": "icons/n.svg", "com.gone.app": "icons/missing.svg", "bad pkg!": "icons/n.svg",
-                      "com.up.app": "../other/x.svg"},
-            "tiles": {"gear": "icons/gear.svg", "more": "icons/nope.svg", "power": "icons/gear.svg"},
+            "icons": {"com.netflix.ninja": "icons/n.png", "com.gone.app": "icons/missing.png", "bad pkg!": "icons/n.png",
+                      "com.up.app": "../other/x.png"},
+            "tiles": {"gear": "icons/gear.png", "more": "icons/nope.png", "power": "icons/gear.png"},
             "script": "evil.js", "css": "other.css", "id": "another-id"},
-            files=["preview.jpg", "loop.webm", "icons/n.svg", "icons/gear.svg", "other.css"])
+            files=["preview.jpg", "loop.webm", "icons/n.png", "icons/gear.png", "other.css"])
         (theme,) = themes.installed()
         self.assertEqual(theme, {
             "id": "full", "name": "Full  theme", "preview": "preview.jpg", "video": "loop.webm", "look": "oled",
             "home": {"scenes": ["fog", "dawn"], "dock_size": 5, "glass": "lite", "moving_tiles": False, "text_scale": 1.1,
                      "ambient_weather": "snow"},
-            "icons": {"com.netflix.ninja": "icons/n.svg"}, "tiles": {"gear": "icons/gear.svg"}})
+            "icons": {"com.netflix.ninja": "icons/n.png"}, "tiles": {"gear": "icons/gear.png"}})
 
     def test_a_file_outside_the_folder_is_never_named(self):
         make(self.dir, "names", {"name": "x", "preview": "../ember/preview.jpg", "video": "/etc/passwd.mp4",
-                                 "icons": {"com.a.b": "/etc/hostname"}, "tiles": {"gear": "a/../../x.svg"}})
+                                 "icons": {"com.a.b": "/etc/hostname"}, "tiles": {"gear": "a/../../x.png"}})
         (theme,) = themes.installed()
         self.assertEqual(theme, {"id": "names", "name": "x"})
 
@@ -179,38 +179,24 @@ class Folders(unittest.TestCase):
         self.addCleanup(outside.unlink)
         elsewhere = tempfile.mkdtemp(prefix="couchtv-themes-elsewhere-")
         self.addCleanup(shutil.rmtree, elsewhere, True)
-        make(self.dir, "ember", {"name": "Ember"}, files=["icons/a.svg", "fonts/x/y/z.woff2", ".DS_Store"])
+        make(self.dir, "ember", {"name": "Ember"}, files=["icons/a.png", "fonts/x/y/z.woff2", ".DS_Store"])
         # a file that is not a stylesheet, a picture, a font or a video: a page or a script of its own
         make(self.dir, "has-script", {"name": "x"}, files=["evil.js"])
-        make(self.dir, "has-page", {"name": "x"}, files=["icons/a.svg", "icons/more/index.HTML"])
+        make(self.dir, "has-page", {"name": "x"}, files=["icons/a.png", "icons/more/index.HTML"])
         # a second name for a file kept outside (a hard link): a plain file to look at, and not the theme's own
         d = make(self.dir, "hard-link", {"name": "x"})
         os.link(outside, d / "leak.txt")
         d = make(self.dir, "hard-json", None)
         os.link(make(elsewhere, "other", {"name": "x"}) / "theme.json", d / "theme.json")
-        # the one kind of picture that can hold script
-        for name, body in (("svg-script", "<script>1</script>"), ("svg-handler", "<g onload='x()'/>"), ("svg-link", "<a href='javascript:1'/>"),
-                           ("svg-outside", "<use href='other.svg#a'/>"), ("svg-page", "<foreignObject/>"), ("svg-moving", "<set attributeName='href' to='javascript:1'/>")):
-            d = make(self.dir, name, {"name": "x"})
-            (d / "icons").mkdir()
-            (d / "icons" / "a.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'>%s</svg>" % body)
-        d = make(self.dir, "svg-entity", {"name": "x"})
-        (d / "a.svg").write_text("<!DOCTYPE svg [<!ENTITY x 'y'>]><svg xmlns='http://www.w3.org/2000/svg'/>")
-        for name, head in (("svg-sheet", "<?xml-stylesheet type='text/xsl' href='a.svg'?>"), ("svg-sheet-two", "<?xml version='1.0'?><?xml-stylesheet href='x.css'?>"),
-                           ("svg-latin", "<?xml version='1.0' encoding='utf-7'?>"), ("svg-spaced", "\n<?xml version='1.0'?>")):
-            d = make(self.dir, name, {"name": "x"})
-            (d / "a.svg").write_text(head + "<svg xmlns='http://www.w3.org/2000/svg'/>")
-        d = make(self.dir, "svg-not", {"name": "x"})
-        (d / "a.SVG").write_text("<html xmlns='http://www.w3.org/1999/xhtml'><script>1</script></html>")
-        d = make(self.dir, "svg-fine", {"name": "Fine"})
-        (d / "a.svg").write_text("<?xml version='1.0' encoding='UTF-8'?>\n<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 4 4'>"
-                                 "<defs><linearGradient id='g'><stop offset='0' stop-color='#f00'/></linearGradient><path id='p' d='M0 0h4v4z'/></defs>"
-                                 "<style>.a { fill: url(#g); }</style><use xlink:href='#p' class='a'/><path d='M0 0' fill=\"url('#g')\" style='stroke:url(#g)'/></svg>")
+        # the one kind of picture that is a document and can hold script
+        make(self.dir, "has-svg", {"name": "x"}, files=["icons/a.svg"])
+        make(self.dir, "has-svg-too", {"name": "x"}, files=["a.SVG"])
+        # a link the stylesheet names: server.py would serve what it points to, from outside the theme
         d = make(self.dir, "link-css", {"name": "x"}, css=".a { background: url(link.jpg); }")
         os.symlink(outside, d / "link.jpg")
         # a link nobody names, two folders down, to a file of the theme's own
-        d = make(self.dir, "link-deep", {"name": "x"}, files=["icons/set/a.svg"])
-        os.symlink("a.svg", d / "icons" / "set" / "b.svg")
+        d = make(self.dir, "link-deep", {"name": "x"}, files=["icons/set/a.png"])
+        os.symlink("a.png", d / "icons" / "set" / "b.png")
         # a folder that is a link
         d = make(self.dir, "link-folder", {"name": "x"})
         os.symlink(elsewhere, d / "pictures")
@@ -229,19 +215,17 @@ class Folders(unittest.TestCase):
         # the theme's folder itself a link to a theme kept somewhere else
         os.symlink(make(elsewhere, "real", {"name": "x"}), Path(self.dir) / "whole-link")
         with self.assertLogs("bridge", level="WARNING") as logs:
-            self.assertEqual([t["id"] for t in self.soon()], ["ember", "svg-fine"])
+            self.assertEqual([t["id"] for t in self.soon()], ["ember"])
         why = {line.split("themes: ")[1].split(" is left out: ")[0]: line.split(" is left out: ")[1] for line in logs.output}
-        self.assertEqual(sorted(why), ["css-pipe", "hard-json", "hard-link", "has-page", "has-script", "json-endless", "json-link", "json-pipe",
-                                       "link-css", "link-deep", "link-folder", "pipe-inside", "svg-entity", "svg-handler", "svg-latin", "svg-link",
-                                       "svg-moving", "svg-not", "svg-outside", "svg-page", "svg-script", "svg-sheet", "svg-sheet-two", "svg-spaced",
-                                       "whole-link"])
+        self.assertEqual(sorted(why), ["css-pipe", "hard-json", "hard-link", "has-page", "has-script", "has-svg", "has-svg-too", "json-endless",
+                                       "json-link", "json-pipe", "link-css", "link-deep", "link-folder", "pipe-inside", "whole-link"])
         for name in ("hard-link", "hard-json"):
             self.assertIn("hard link", why[name])
-        for name in ("has-page", "has-script"):
+        for name in ("has-page", "has-script", "has-svg", "has-svg-too"):
             self.assertIn("stylesheets, pictures, fonts and video", why[name])
         for name in ("link-css", "link-deep", "link-folder", "json-link", "json-endless"):
             self.assertIn("is a link", why[name], name)
-        self.assertIn("icons/set/b.svg", why["link-deep"])
+        self.assertIn("icons/set/b.png", why["link-deep"])
         for name in ("json-pipe", "pipe-inside", "css-pipe"):
             self.assertIn("is not a plain file", why[name], name)
         self.assertEqual(why["whole-link"], "it is a link, not a folder")
@@ -255,12 +239,12 @@ class Folders(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "symlink"), "needs links")
     def test_a_link_put_in_later_takes_the_theme_off_the_list(self):
-        d = make(self.dir, "ember", {"name": "Ember"}, files=["icons/a.svg"])
+        d = make(self.dir, "ember", {"name": "Ember"}, files=["icons/a.png"])
         self.assertEqual(self.ids(), ["ember"])
-        os.symlink("a.svg", d / "icons" / "b.svg")   # neither theme.json nor theme.css changes
+        os.symlink("a.png", d / "icons" / "b.png")   # neither theme.json nor theme.css changes
         with self.assertLogs("bridge", level="WARNING"):
             self.assertEqual(self.ids(), [])
-        os.unlink(d / "icons" / "b.svg")
+        os.unlink(d / "icons" / "b.png")
         self.assertEqual(self.ids(), ["ember"])
 
     def test_a_theme_is_a_small_folder(self):
@@ -464,8 +448,8 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
         page = make(tdir, "with-a-page", {"name": "x"})                # a page of its own would run script from this address
         (page / "payload.html").write_text("<script>fetch('/tv/config.js')</script>")
         make(tdir, "no-ending", {"name": "x"}, files=["payload"])
-        (Path(tdir) / "ember" / "mark.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'><path d='M0 0h4v4z'/></svg>")
-        scripted = make(tdir, "scripted-svg", {"name": "x"})          # the TV's saved copy sends no headers: no script gets that far
+        (Path(tdir) / "ember" / "mark.png").write_bytes(b"x")
+        scripted = make(tdir, "scripted-svg", {"name": "x"})          # the TV's saved copy sends no headers: no .png gets that far
         (scripted / "mark.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'><script>fetch('/tv/config.js')</script></svg>")
         hard = make(tdir, "hard-link", {"name": "x"})                  # the same file as one outside the theme, by a second name
         os.link(secret, hard / "leak.txt")
@@ -493,8 +477,8 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
                 r = await client.get("/tv/manifest.json")
                 self.assertEqual(r.status, 200, await r.text())
                 listed = sorted(f["path"] for f in (await r.json())["files"] if f["path"].startswith("themes/"))
-                self.assertEqual(listed, ["themes/README.md", "themes/ember/bg.jpg", "themes/ember/mark.svg", "themes/ember/theme.css", "themes/ember/theme.json"])
-                for path in ("/tv/themes/ember/mark.svg", "/tv/themes/ember/theme.css", "/tv/themes/README.md", "/tv/themes/./ember/mark.svg"):
+                self.assertEqual(listed, ["themes/README.md", "themes/ember/bg.jpg", "themes/ember/mark.png", "themes/ember/theme.css", "themes/ember/theme.json"])
+                for path in ("/tv/themes/ember/mark.png", "/tv/themes/ember/theme.css", "/tv/themes/README.md", "/tv/themes/./ember/mark.png"):
                     r = await client.get(path)
                     self.assertEqual(r.status, 200, path)
                     self.assertTrue(r.headers.get("Content-Security-Policy", "").startswith("sandbox;"), path)
@@ -528,6 +512,28 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(b"OUTSIDE", body, path)
             finally:
                 await client.close()
+
+    async def test_the_list_of_files_is_upstreams_on_a_plain_folder(self):
+        """themes.py answers /tv/manifest.json in server.py's place. On a folder with nothing odd in it
+        the two must give the very same answer, so a change to upstream's h_tv_manifest shows up here."""
+        web_dir = tempfile.mkdtemp(prefix="couchtv-themes-plain-")
+        self.addCleanup(shutil.rmtree, web_dir, True)
+        for f in ("index.html", "app.js", "backgrounds/dawn.jpg", "backgrounds/mine/a.jpg", "loop/a.mp4", "loop/a.jpg", "mock/x.js", ".hidden", "z/y/x.css"):
+            Path(web_dir, f).parent.mkdir(parents=True, exist_ok=True)
+            Path(web_dir, f).write_bytes(b"x" * (len(f) + 1))
+        tdir = os.path.join(web_dir, "themes")
+        make(tdir, "ember", {"name": "Ember"}, files=["bg.jpg", "icons/a.png", "loop.webm"])
+        make(tdir, "aa", {"name": "First"}, files=["z.png"])
+        Path(tdir, "README.md").write_text("themes go here")
+        with patch.object(themes, "THEMES_DIR", tdir), patch.object(self.server, "LAUNCHER_DIR", web_dir):
+            themes._cache.update(sig=None, list=[])
+            themes._listed.update(at=0.0)
+            self.server.make_app()
+            self.assertIsNot(self.server.h_tv_manifest, self.server.upstream_h_tv_manifest)
+            ours = json.loads((await self.server.h_tv_manifest(None)).body)
+            theirs = json.loads((await self.server.upstream_h_tv_manifest(None)).body)
+        self.assertEqual(ours, theirs)
+        self.assertIn("themes/ember/icons/a.png", [f["path"] for f in ours["files"]])
 
     async def test_a_themes_video_is_not_copied_to_the_tv(self):
         self.assertTrue(self.server.offline_skips("themes/ember/loop.mp4"))
@@ -635,9 +641,9 @@ class SameOnTheTV(unittest.TestCase):
         bad = [{"id": "../x"}, {"id": "Upper"}, {"name": "no id"}, None, "ember"]
         self.assertEqual(self.node(bad)["cleaned"], [None] * len(bad))
         (th,) = self.node([{"id": "ok", "name": "N", "preview": "../p.jpg", "video": "a.exe", "look": "loop", "css": "other.css",
-                            "icons": {"com.a": "/abs.svg", "com.b": "i/b.svg"}, "tiles": {"gear": "g.svg", "power": "p.svg"}}])["cleaned"]
+                            "icons": {"com.a": "/abs.png", "com.b": "i/b.png"}, "tiles": {"gear": "g.png", "power": "p.png"}}])["cleaned"]
         self.assertEqual((th["preview"], th["video"], th["look"], th["css"], th["icons"], th["tiles"]),
-                         ("", "", "", "theme.css", {"com.b": "i/b.svg"}, {"gear": "g.svg"}))
+                         ("", "", "", "theme.css", {"com.b": "i/b.png"}, {"gear": "g.png"}))
 
 
 if __name__ == "__main__":

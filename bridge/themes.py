@@ -45,13 +45,14 @@ MAX_FILES = 500         # files and folders in one theme, all told
 MAX_DEPTH = 3           # folders inside folders in a theme: as deep as FILE below can name a file
 VIDEO = (".mp4", ".webm")
 # What a theme is made of, by the end of the file's name: a stylesheet, its settings, pictures, fonts,
-# video, and a note to the reader. Nothing a browser would open as a page of its own (.html, .xhtml,
-# .xml, .js, .pdf, a name with no ending).
-KINDS = (".css", ".json", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg", ".ico",
+# video, and a note to the reader. Nothing a browser would open as a page of its own: no .html, no
+# script, and no .svg, the one kind of picture that is a document and can hold script (the TV's saved
+# copy hands a saved file out with no headers of its own, so SAFE_HEADERS below would not cover it).
+KINDS = (".css", ".json", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".ico",
          ".woff", ".woff2", ".ttf", ".otf", ".md", ".txt") + VIDEO
 # Sent with every file from themes/. A theme's file is somebody else's: opened by its own address
-# (a link somebody follows, a frame in another page) an .svg is a page, and a page from this address
-# may read config.js. "sandbox" gives such a page no script and no place of its own, and nosniff
+# (a link somebody follows, a frame in another page) it must never be a page that runs script: a page
+# from this address may read config.js. "sandbox" gives such a page no script and no place of its own, and nosniff
 # keeps the browser from deciding a picture is something else. A stylesheet, picture or font the
 # home loads is not a page, and is not changed by this.
 SAFE_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
@@ -103,8 +104,7 @@ def tree_problem(folder):
     pipe waits for ever, and a device has no end to read to. So none of them is let in, whether or
     not anything names it. Names are plain too (NAME): server.py's h_tv_manifest stops, for every
     TV, on a name that is not UTF-8. A file with a second name elsewhere (a hard link) is the same
-    file as one outside the theme, so it is not let in either, and an .svg is read through
-    (svg_problem): it is the one kind of picture that can hold script. The walk is short on purpose: at most MAX_FILES names,
+    file as one outside the theme, so it is not let in either. The walk is short on purpose: at most MAX_FILES names,
     MAX_DEPTH folders deep."""
     count = 0
     todo = [(folder, 0, "")]
@@ -132,96 +132,7 @@ def tree_problem(folder):
                     st = e.stat(follow_symlinks=False)
                     if st.st_nlink != 1:
                         return name + " has a second name somewhere else (a hard link): a theme holds its own files only"
-                    if e.name.lower().endswith(".svg"):
-                        problem = _svg_file_problem(path, e.name, st)
-                        if problem:
-                            return name + ": " + problem
     return ""
-
-
-MAX_SVG = 512 * 1024
-_SVG_NS = "{http://www.w3.org/2000/svg}"
-_XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
-# what a drawing is made of: shapes, text, gradients, masks, filters. Nothing that runs (script),
-# holds another document (foreignObject, image, iframe), goes somewhere (a) or changes an
-# attribute over time (animate, set: they can write a link).
-_SVG_PARTS = frozenset("""svg g defs symbol use path rect circle ellipse line polyline polygon text tspan title desc
-    metadata linearGradient radialGradient stop clipPath mask pattern filter style feGaussianBlur feOffset feBlend
-    feColorMatrix feComposite feFlood feMerge feMergeNode feDropShadow feTurbulence feDisplacementMap feMorphology
-    feComponentTransfer feFuncR feFuncG feFuncB feFuncA""".split())
-# namespaces a drawing program leaves its own notes in: a browser does nothing with them
-_SVG_NOTES = ("{http://www.inkscape.org/namespaces/inkscape}", "{http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd}",
-              "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}", "{http://purl.org/dc/elements/1.1/}",
-              "{http://creativecommons.org/ns#}", "{http://www.w3.org/XML/1998/namespace}")
-_SVG_ID = re.compile(r"#[A-Za-z0-9_.:-]+")
-_svg_seen = {}           # (path, size, mtime, inode) -> svg_problem's answer, so a file is read once
-
-
-def svg_problem(text):
-    """Why an .svg is not used, in words, or "" when it is a plain drawing.
-
-    An .svg is a document: opened by its own address it runs any script in it, from the address of
-    the TV home (on the bridge, and in the TV's saved copy, which sends no headers of its own). So
-    a theme's .svg may hold only what a drawing is made of. This is a list of what is allowed, not
-    of what is not: the parts in _SVG_PARTS, no attribute that starts with "on", links only to an
-    id in the same file, styles that pass css_problem."""
-    import xml.etree.ElementTree as ET
-    if _CSS_CONTROL.search(text):
-        return "it has control characters in it"
-    # only the XML declaration itself, and only one that says UTF-8 or nothing: <?xml-stylesheet ...?>
-    # starts with the same letters and is a way to load a stylesheet (XSLT runs script), and another
-    # encoding would have the browser read other text than was checked here
-    body = re.sub(r"\A\ufeff?<\?xml\s+version\s*=\s*[\"']1\.[01][\"'](?:\s+encoding\s*=\s*[\"']utf-8[\"'])?"
-                  r"(?:\s+standalone\s*=\s*[\"'](?:yes|no)[\"'])?\s*\?>", "", text, count=1, flags=re.I)
-    low = body.lower()
-    for bad, why in (("<!doctype", "a DOCTYPE"), ("<!entity", "an ENTITY"), ("<?", "a processing instruction"), ("<![", "a CDATA section")):
-        if bad in low:
-            return "it has %s in it: a theme's .svg is a plain drawing" % why
-    try:
-        root = ET.fromstring(body)
-    except Exception:
-        return "it is not well formed XML"
-    if root.tag != _SVG_NS + "svg":
-        return "it is not an <svg> drawing"
-    for el in root.iter():
-        tag = el.tag if isinstance(el.tag, str) else ""
-        if tag.startswith(_SVG_NOTES):
-            pass
-        elif not tag.startswith(_SVG_NS) or tag[len(_SVG_NS):] not in _SVG_PARTS:
-            return "it has <%s> in it: a theme's .svg is a plain drawing (shapes, text, gradients, masks, filters)" % _shown(tag.rpartition("}")[2])
-        if tag == _SVG_NS + "style":
-            problem = css_problem(el.text or "") or ("it has parts inside <style>" if len(el) else "")
-            if problem:
-                return "its <style>: " + problem
-        for name, value in el.attrib.items():
-            local = name.rpartition("}")[2].lower()
-            if local.startswith("on"):
-                return "it has the attribute %s: a theme's .svg runs nothing" % _shown(local)
-            if local == "href" or name == _XLINK_HREF:
-                if not (name in ("href", _XLINK_HREF) and tag == _SVG_NS + "use" and _SVG_ID.fullmatch(value.strip())):
-                    return "it has a link in it (href): only <use href=\"#id\"> is allowed"
-                continue
-            if local == "src":
-                return "it has the attribute src"
-            flat = _css_unescape(value).lower()
-            if "javascript:" in re.sub(r"\s+", "", flat) or css_problem(value) or re.search(r"url\(\s*(?:[\"']\s*)?(?![#\"'])", flat):
-                return "its attribute %s names something outside the drawing" % _shown(local)
-    return ""
-
-
-def _svg_file_problem(folder, name, st):
-    """svg_problem for one file in a theme, remembered until the file changes."""
-    key = (os.path.join(folder, name), st.st_size, st.st_mtime_ns, st.st_ino)
-    if key not in _svg_seen:
-        if len(_svg_seen) > 4000:
-            _svg_seen.clear()
-        try:
-            _svg_seen[key] = svg_problem(_text(folder, name, MAX_SVG))
-        except Refused as e:
-            _svg_seen[key] = str(e)
-        except UnicodeDecodeError:
-            _svg_seen[key] = "it is not UTF-8 text"
-    return _svg_seen[key]
 
 
 def _text(folder, name, limit):
@@ -262,12 +173,11 @@ def _text(folder, name, limit):
 
 
 def _file(folder, value):
-    """value if it names a file that is really inside folder, else ""."""
+    """value if it names a file in folder, else "". FILE keeps the name inside the folder, and a
+    theme holds no links (tree_problem), so the name is the file."""
     if not isinstance(value, str) or len(value) > 120 or ".." in value or not FILE.fullmatch(value):
         return ""
-    base = os.path.realpath(folder)
-    target = os.path.realpath(os.path.join(folder, value))
-    return value if target.startswith(base + os.sep) and os.path.isfile(target) else ""
+    return value if os.path.isfile(os.path.join(folder, value)) else ""
 
 
 # ---- the stylesheet ----
@@ -608,7 +518,7 @@ def register(app, bridge):
     # folders deep stopped the list for every TV, and so did a link to nothing or a name that is
     # not UTF-8 anywhere in the TV home's folder. This walk never goes into a folder under themes/
     # that is not a listed theme, and passes over a file it can not stat or name. Same answer
-    # otherwise: keep it in step with h_tv_manifest when taking a new upstream version.
+    # otherwise, and tests/test_themes.py fails when the two stop agreeing on a plain folder.
     async def h_tv_manifest(request):
         import hashlib
         top = bridge.LAUNCHER_DIR
@@ -628,9 +538,9 @@ def register(app, bridge):
                     st = os.stat(full)
                 except (OSError, ValueError):
                     continue
-                rows.append((rel, st.st_size, int(st.st_mtime)))
+                rows.append((dirpath, n, rel, st.st_size, int(st.st_mtime)))
         files, h = [], hashlib.sha256()
-        for rel, size, mtime in sorted(rows):
+        for _, _, rel, size, mtime in sorted(rows):      # upstream's order: folder by folder, names in each
             files.append({"path": rel, "size": size})
             h.update(f"{rel}:{size}:{mtime}\n".encode())
         cj = bridge._config_js().encode()
@@ -639,6 +549,8 @@ def register(app, bridge):
         return web.json_response({"ok": True, "version": h.hexdigest()[:16], "files": files},
                                  headers={"Cache-Control": "no-cache"})
     h_tv_manifest.with_themes = True
+    if not getattr(bridge.h_tv_manifest, "with_themes", False):
+        bridge.upstream_h_tv_manifest = bridge.h_tv_manifest      # kept for the test that the two agree
     bridge.h_tv_manifest = h_tv_manifest      # make_app adds the route after this runs, by this name
 
     # ... and they are not served either. static_handler serves any file in the TV home's folder, a

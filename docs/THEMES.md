@@ -54,15 +54,12 @@ is left out whole, whether or not anything names that file: a link would stand f
 somewhere else, and the bridge serves what a link points to. Folders go three deep at most, and a
 theme has at most 500 files and folders. Their names are letters, digits, dot, dash, underscore
 and space, at most 100 long. Every file is a stylesheet, a picture, a font, a video or a note:
-`.css .json .jpg .jpeg .png .webp .gif .avif .svg .ico .woff .woff2 .ttf .otf .mp4 .webm .md .txt`.
+`.css .json .jpg .jpeg .png .webp .gif .avif .ico .woff .woff2 .ttf .otf .mp4 .webm .md .txt`.
 A folder with anything else in it (an `.html` page, a script) is left out.
 
-**An `.svg` is a plain drawing.** It is the one kind of picture that can hold script, and the TV's
-saved copy would open it as a page. So an `.svg` in a theme may hold shapes, text, gradients,
-clip paths, masks, patterns, filters and a `<style>`; no `<script>`, `<a>`, `<image>`,
-`<foreignObject>` or animation, no `on...` attribute, no `DOCTYPE`, and links only to an id in the
-same file (`<use href="#id">`, `fill="url(#id)"`). At most 512 KB. Export "plain SVG" from a drawing
-program. A file kept under a second name somewhere else (a hard link) is not a theme's own file,
+**No `.svg`.** It is the one kind of picture that is a document and can hold script, and the TV's
+saved copy would open one as a page. Use `.png` or `.webp` for icons (256 px square is plenty on a
+TV; `scripts/theme.py` does not convert them for you). A file kept under a second name somewhere else (a hard link) is not a theme's own file,
 and leaves the theme out as a link does. The bridge looks every theme's folder over each time it
 lists the themes, so a link put in later takes the theme off the list too.
 
@@ -80,7 +77,7 @@ Every key but `name` is optional. Anything not in this table is left out, withou
 | `video` | An `.mp4` or `.webm` in the folder: a muted loop behind the home (see [A video](#a-video)). |
 | `look` | `night`, `oled` or `classic`: the theme is drawn for that look and the home switches to it. |
 | `home` | Home settings the theme needs, from the list below. |
-| `icons` | Its own picture for an app, by Android package name: `{"com.netflix.ninja": "icons/netflix.svg"}`. |
+| `icons` | Its own picture for an app, by Android package name: `{"com.netflix.ninja": "icons/netflix.png"}`. |
 | `tiles` | Its own picture for the home's own dock tiles: `gear` (Settings), `more` (More apps), `inputs`, `screen`. |
 
 `home` takes these keys of `home` in [CONFIG.md](CONFIG.md), each checked for the values it may
@@ -146,7 +143,7 @@ That makes the rule stronger than the home's own, and says which look it was dra
 ### Icons
 
 `icons` swaps an app's logo in the dock and in More apps for the theme's own picture; `tiles` does
-it for the home's own tiles. Square pictures, SVG or PNG, at least 256 px. An app the theme has no
+it for the home's own tiles. Square pictures, PNG or WebP, at least 256 px. An app the theme has no
 icon for keeps its own logo, so a full set needs one icon per app on the TV (the package names are
 in the bridge's `/api/apps`, or on the TV under Settings, Apps).
 
@@ -228,8 +225,8 @@ changed `h_tv_manifest` in `bridge/server.py`, make the same change to the one i
 
 - Run code. There is no place for a script in a theme, and nothing reads one. An effect that needs
   code (particles, a canvas) belongs in this repo, reviewed, as something a theme switches on.
-- Have a file of its own opened as a page that runs code. A theme's `.svg` opened by its own address would be a page:
-  the bridge sends every file from `themes/` with `Content-Security-Policy: sandbox`, so it runs nothing.
+- Have a file of its own opened as a page that runs code: no `.html`, no `.svg`, and the bridge sends
+  every file from `themes/` with `Content-Security-Policy: sandbox`.
 - Load anything from outside its folder (see `theme.css` above).
 - Change what the home does: which apps there are, who the people are, the weather's place, the
   language, any address. `home` only takes the keys in the table.

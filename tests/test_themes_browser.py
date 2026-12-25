@@ -130,9 +130,9 @@ class ThemesOnTheHome(unittest.TestCase):
         self.assertEqual(self.page.evaluate("document.querySelector('#q-theme span').textContent"), "Ember")
         # its own icons: an app's logo, and the home's own Settings and More apps tiles
         icon = self.page.evaluate("""() => getComputedStyle(document.querySelector('#grid .tile[data-pkg="com.google.android.youtube.tv"] .face > img')).content""")
-        self.assertIn("themes/example-ember/icons/play.svg", icon)
+        self.assertIn("themes/example-ember/icons/play.png", icon)
         more = self.page.evaluate("""() => getComputedStyle(document.querySelector('#grid .tile[data-pkg="more"] .face')).backgroundImage""")
-        self.assertIn("themes/example-ember/icons/more.svg", more)
+        self.assertIn("themes/example-ember/icons/more.png", more)
         first = self.state()["who"] or "the first person"
 
         # OK again opens the picker on the theme that is on; Back closes it and the home has the remote again

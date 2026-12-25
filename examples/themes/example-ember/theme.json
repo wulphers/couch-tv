@@ -2,11 +2,11 @@
   "name": "Ember",
   "preview": "preview.jpg",
   "icons": {
-    "com.google.android.youtube.tv": "icons/play.svg",
-    "com.netflix.ninja": "icons/film.svg"
+    "com.google.android.youtube.tv": "icons/play.png",
+    "com.netflix.ninja": "icons/film.png"
   },
   "tiles": {
-    "gear": "icons/gear.svg",
-    "more": "icons/more.svg"
+    "gear": "icons/gear.png",
+    "more": "icons/more.png"
   }
 }
