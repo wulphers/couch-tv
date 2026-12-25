@@ -4,12 +4,14 @@ bridge/themes.py: which theme folders count as themes, what of a theme.json reac
 of a theme's stylesheet (nothing from outside its own folder), who uses which theme, and the routes it
 adds to the real server through bridge/private_routes.py. The table of home settings a theme may set is
 kept the same here and in tv-home/web/themes.js (checked with node when it is installed)."""
+import asyncio
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -144,14 +146,122 @@ class Folders(unittest.TestCase):
             "icons": {"com.netflix.ninja": "icons/n.svg"}, "tiles": {"gear": "icons/gear.svg"}})
 
     def test_a_file_outside_the_folder_is_never_named(self):
-        outside = Path(self.dir).parent / "couchtv-themes-outside.jpg"
+        make(self.dir, "names", {"name": "x", "preview": "../ember/preview.jpg", "video": "/etc/passwd.mp4",
+                                 "icons": {"com.a.b": "/etc/hostname"}, "tiles": {"gear": "a/../../x.svg"}})
+        (theme,) = themes.installed()
+        self.assertEqual(theme, {"id": "names", "name": "x"})
+
+    def soon(self, what=themes.installed, seconds=10):
+        """what(), on a thread of its own: a read that waits for ever fails the test, it does not hang it."""
+        box = {}
+
+        def run():
+            try:
+                box["got"] = what()
+            except BaseException as e:   # handed to the test
+                box["error"] = e
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        t.join(seconds)
+        self.assertFalse(t.is_alive(), "it did not come back: something in a theme folder was opened that is not a plain file")
+        if "error" in box:
+            raise box["error"]
+        return box["got"]
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(os, "symlink"), "needs pipes and links")
+    def test_a_theme_holds_plain_files_and_folders_only(self):
+        outside = Path(self.dir).parent / (Path(self.dir).name + "-outside.jpg")
         outside.write_bytes(b"x")
         self.addCleanup(outside.unlink)
-        d = make(self.dir, "links", {"name": "x", "preview": "p.jpg", "video": "/etc/passwd.mp4"})
-        os.symlink(outside, d / "p.jpg")
-        (theme,) = themes.installed()
-        self.assertNotIn("preview", theme)
-        self.assertNotIn("video", theme)
+        elsewhere = tempfile.mkdtemp(prefix="couchtv-themes-elsewhere-")
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        make(self.dir, "ember", {"name": "Ember"}, files=["icons/a.svg", "fonts/x/y/z.woff2", ".DS_Store"])
+        # a link the stylesheet names: server.py would serve what it points to, from outside the theme
+        d = make(self.dir, "link-css", {"name": "x"}, css=".a { background: url(link.jpg); }")
+        os.symlink(outside, d / "link.jpg")
+        # a link nobody names, two folders down, to a file of the theme's own
+        d = make(self.dir, "link-deep", {"name": "x"}, files=["icons/set/a.svg"])
+        os.symlink("a.svg", d / "icons" / "set" / "b.svg")
+        # a folder that is a link
+        d = make(self.dir, "link-folder", {"name": "x"})
+        os.symlink(elsewhere, d / "pictures")
+        # theme.json itself: a link to a file beside it, a link to a device with no end, and a pipe
+        d = make(self.dir, "json-link", None, files=["real.json"])
+        os.symlink("real.json", d / "theme.json")
+        d = make(self.dir, "json-endless", None)
+        os.symlink("/dev/zero", d / "theme.json")
+        d = make(self.dir, "json-pipe", None)
+        os.mkfifo(d / "theme.json")
+        # a pipe that is not one of the two files, and a stylesheet that is one
+        d = make(self.dir, "pipe-inside", {"name": "x"})
+        os.mkfifo(d / "fonts.woff2")
+        d = make(self.dir, "css-pipe", {"name": "x"}, css=None)
+        os.mkfifo(d / "theme.css")
+        # the theme's folder itself a link to a theme kept somewhere else
+        os.symlink(make(elsewhere, "real", {"name": "x"}), Path(self.dir) / "whole-link")
+        with self.assertLogs("bridge", level="WARNING") as logs:
+            self.assertEqual([t["id"] for t in self.soon()], ["ember"])
+        why = {line.split("themes: ")[1].split(" is left out: ")[0]: line.split(" is left out: ")[1] for line in logs.output}
+        self.assertEqual(sorted(why), ["css-pipe", "json-endless", "json-link", "json-pipe", "link-css", "link-deep", "link-folder",
+                                       "pipe-inside", "whole-link"])
+        for name in ("link-css", "link-deep", "link-folder", "json-link", "json-endless"):
+            self.assertIn("is a link", why[name], name)
+        self.assertIn("icons/set/b.svg", why["link-deep"])
+        for name in ("json-pipe", "pipe-inside", "css-pipe"):
+            self.assertIn("is not a plain file", why[name], name)
+        self.assertEqual(why["whole-link"], "it is a link, not a folder")
+        # the tool that checks a theme before it is installed says the same, and comes back as well
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import theme as tool
+        for name in ("json-pipe", "json-endless", "link-css", "pipe-inside"):
+            theme, problems, _ = self.soon(lambda: tool.read(str(Path(self.dir) / name)))
+            self.assertIsNone(theme, name)
+            self.assertIn("plain files and folders only", problems[0], name)
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "needs links")
+    def test_a_link_put_in_later_takes_the_theme_off_the_list(self):
+        d = make(self.dir, "ember", {"name": "Ember"}, files=["icons/a.svg"])
+        self.assertEqual(self.ids(), ["ember"])
+        os.symlink("a.svg", d / "icons" / "b.svg")   # neither theme.json nor theme.css changes
+        with self.assertLogs("bridge", level="WARNING"):
+            self.assertEqual(self.ids(), [])
+        os.unlink(d / "icons" / "b.svg")
+        self.assertEqual(self.ids(), ["ember"])
+
+    def test_a_theme_is_a_small_folder(self):
+        make(self.dir, "deep", {"name": "x"}, files=["a/b/c/d/too-deep.png"])
+        make(self.dir, "fine", {"name": "x"}, files=["a/b/c/as-deep-as-it-goes.png"])
+        with patch.object(themes, "MAX_FILES", 12):
+            make(self.dir, "many", {"name": "x"}, files=["p%d.png" % i for i in range(11)])   # 13 with its two files
+            make(self.dir, "some", {"name": "x"}, files=["p%d.png" % i for i in range(10)])   # 12
+            with self.assertLogs("bridge", level="WARNING") as logs:
+                self.assertEqual(self.ids(), ["fine", "some"])
+        self.assertTrue(any("deep" in line and "3 deep at most" in line for line in logs.output), logs.output)
+        self.assertTrue(any("many" in line and "more than 12 files" in line for line in logs.output), logs.output)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(os, "symlink"), "needs pipes and links")
+    def test_the_two_files_are_read_with_care(self):
+        """_text() on its own, without the look over the folder first."""
+        d = make(self.dir, "t", {"name": "x"}, css="x" * 100, files=["a-folder/x"])
+        self.assertEqual(themes._text(str(d), "theme.css", 100), "x" * 100)      # as long as it may be
+        with self.assertRaisesRegex(themes.Refused, "too big"):
+            themes._text(str(d), "theme.css", 99)
+        os.symlink("theme.css", d / "link.css")
+        os.symlink("/dev/zero", d / "endless.css")
+        os.mkfifo(d / "pipe.css")
+        for name, why in (("link.css", "is a link"), ("endless.css", "is a link"), ("pipe.css", "not a plain file"), ("a-folder", "not a plain file")):
+            with self.assertRaisesRegex(themes.Refused, why):
+                self.soon(lambda: themes._text(str(d), name, 100))
+        with self.assertRaises(FileNotFoundError):
+            themes._text(str(d), "missing.css", 100)
+        # a file that grows after its size was asked is still not read past the limit
+        real_fstat = os.fstat
+
+        class Small:
+            def __init__(self, st):
+                self.st_mode, self.st_size = st.st_mode, 1
+        with patch.object(themes.os, "fstat", lambda fd: Small(real_fstat(fd))), self.assertRaisesRegex(themes.Refused, "too big"):
+            themes._text(str(d), "theme.css", 50)
 
     def test_a_changed_theme_is_read_again(self):
         d = make(self.dir, "ember", {"name": "Ember"})
@@ -271,6 +381,19 @@ class InTheRealServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cfg["themes"], {"list": [], "default": "", "people": {}})
         self.assertIn("people", cfg)
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs pipes")
+    async def test_a_pipe_in_a_theme_folder_does_not_hold_the_bridge_up(self):
+        os.mkfifo(make(self.dir, "pipe", None) / "theme.json")
+        with self.assertLogs("bridge", level="WARNING"):
+            r = await asyncio.wait_for(self.client.get("/tv/config.js"), 10)
+            text = await r.text()
+        cfg = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        self.assertEqual([t["id"] for t in cfg["themes"]["list"]], ["ember"])
+        # and a bridge that starts with one there starts
+        themes._cache.update(sig=None, list=[])
+        with self.assertLogs("bridge", level="WARNING"):
+            self.assertIsNotNone(await asyncio.wait_for(asyncio.to_thread(self.server.make_app), 10))
+
     async def test_a_themes_video_is_not_copied_to_the_tv(self):
         self.assertTrue(self.server.offline_skips("themes/ember/loop.mp4"))
         self.assertTrue(self.server.offline_skips("themes/ember/clips/a.webm"))
@@ -314,6 +437,18 @@ class TheTool(unittest.TestCase):
             # a page on another site that points its own name at this computer gets nothing
             self.assertEqual(self.get(base, "/tv-home/web/index.html", host="evil.example")[0], 404)
             self.assertEqual(self.get(base, "/tv-home/web/themes.js", host="evil.example:8765")[0], 404)
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "needs links")
+    def test_a_folder_that_does_not_pass_is_not_served(self):
+        secret = Path(self.dir) / "not-a-theme-file.txt"
+        secret.write_text("kept elsewhere on this computer")
+        good = make(self.dir, "ember", {"name": "Ember"})
+        linked = make(self.dir, "linked", {"name": "x"})
+        os.symlink(secret, linked / "notes.txt")
+        with self.tool.serve([str(good), str(linked)], listed={"list": [], "default": "", "people": {}}) as base:
+            self.assertEqual(self.get(base, "/tv-home/web/themes/ember/theme.css")[0], 200)
+            self.assertEqual(self.get(base, "/tv-home/web/themes/linked/theme.css")[0], 404)
+            self.assertEqual(self.get(base, "/tv-home/web/themes/linked/notes.txt")[0], 404)
 
     def test_check_says_what_is_wrong(self):
         good = make(self.dir, "ember", {"name": "Ember", "home": {"dock_size": 4, "language": "de"}, "colour": "red"})

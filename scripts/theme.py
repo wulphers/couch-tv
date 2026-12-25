@@ -44,8 +44,18 @@ def read(folder):
     theme_id, problems, notes = folder.name, [], []
     if not themes.ID.fullmatch(theme_id):
         return None, ["the folder's name is the theme's id: lower case letters, digits and -, at most 32 (%r is not)" % theme_id], notes
+    # the folder first, as the bridge does: nothing in it is opened before it is known to hold plain
+    # files and folders only (a pipe named theme.json would hold this tool up for ever)
     try:
-        raw = json.loads((folder / "theme.json").read_text(encoding="utf-8"))
+        problem = themes.tree_problem(str(folder))
+    except OSError as e:
+        return None, ["the folder can not be read: %s" % e], notes
+    if problem:
+        return None, [problem], notes
+    try:
+        raw = json.loads(themes._text(str(folder), "theme.json", themes.MAX_JSON))
+    except themes.Refused as e:
+        return None, [str(e)], notes
     except OSError:
         return None, ["no theme.json in it"], notes
     except ValueError as e:
@@ -173,8 +183,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 @contextlib.contextmanager
 def serve(folders, port=0, listed=None):
     """A web server on this computer only, for the home's preview with these theme folders in it.
-    Yields the address of tv-home/web/index.html."""
-    names = {Path(f).resolve().name: str(Path(f).resolve()) for f in folders}
+    Yields the address of tv-home/web/index.html. A folder that does not pass the check is not
+    served at all: the picker would not list it, and nothing is read from a folder that may hold links."""
+    names = {Path(f).resolve().name: str(Path(f).resolve()) for f in folders if read(f)[0]}
     handler = functools.partial(type("H", (Handler,), {"folders": names, "listed": listed}), directory=str(ROOT))
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()

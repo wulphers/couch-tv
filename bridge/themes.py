@@ -4,7 +4,8 @@ A theme is a folder in tv-home/web/themes/: theme.json (its name and a few setti
 and the pictures, icons, fonts and video it uses. A theme is data, never code: nothing in a theme
 folder is run, here or on the TV. Its stylesheet is read here first (css_problem): one that loads
 anything from outside the theme's own folder is left out, because a link to somewhere else would
-tell a stranger about the TV and what is on it.
+tell a stranger about the TV and what is on it. The folder itself is looked over first too
+(tree_problem): plain files and folders only, so nothing in it can stand for a file kept elsewhere.
 
 This module reads the theme.json files, remembers who uses which theme (bridge/data/themes.json)
 and hands both to the TV home in config.js, as COUCH_CONFIG.themes. The files themselves are served
@@ -18,10 +19,12 @@ server.py and config.py are not changed for it: bridge/private_routes.py, the fi
     POST /api/themes {"person": "sam", "theme": "ember"}   "" is no theme; "*" is a home with no people
 """
 import contextlib
+import errno
 import json
 import logging
 import os
 import re
+import stat
 import tempfile
 import threading
 
@@ -37,6 +40,8 @@ EVERYONE = "*"          # the "person" of a home with no people
 MAX_THEMES = 100
 MAX_JSON = 64 * 1024    # a theme.json larger than this is not a theme.json
 MAX_CSS = 1024 * 1024   # and a stylesheet larger than this is not read
+MAX_FILES = 500         # files and folders in one theme, all told
+MAX_DEPTH = 3           # folders inside folders in a theme: as deep as FILE below can name a file
 VIDEO = (".mp4", ".webm")
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 # a file inside the theme's own folder: no "..", no leading dot or slash, at most three folders deep
@@ -62,6 +67,80 @@ HOME_RULES = {
 
 _lock = threading.Lock()
 _cache = {"sig": None, "list": []}
+
+
+class Refused(Exception):
+    """A theme folder, or one of its two files, that is not what a theme's is. The words say why."""
+
+
+def _shown(name):
+    """A file's name as it goes into a log line: somebody else chose it."""
+    return re.sub(r"[^\x20-\x7e]", "?", name)[:80]
+
+
+def tree_problem(folder):
+    """Why a theme's folder is not used, in words, or "" when it is fine.
+
+    A theme holds plain files and folders, nothing else. A link in it would stand for a file kept
+    somewhere else: the stylesheet could name it, and server.py's static_handler serves what a link
+    points to, anywhere in the TV home's folder. A pipe or a device is not a file at all: opening a
+    pipe waits for ever, and a device has no end to read to. So none of them is let in, whether or
+    not anything names it. The walk is short on purpose: at most MAX_FILES names, MAX_DEPTH folders
+    deep."""
+    count = 0
+    todo = [(folder, 0, "")]
+    while todo:
+        path, depth, rel = todo.pop()
+        with os.scandir(path) as it:
+            for e in it:
+                count += 1
+                if count > MAX_FILES:
+                    return "it has more than %d files and folders" % MAX_FILES
+                name = _shown(rel + e.name)
+                if e.is_symlink():
+                    return name + " is a link: a theme holds plain files and folders only"
+                if e.is_dir(follow_symlinks=False):
+                    if depth >= MAX_DEPTH:
+                        return name + ": folders in a theme go %d deep at most" % MAX_DEPTH
+                    todo.append((e.path, depth + 1, rel + e.name + "/"))
+                elif not e.is_file(follow_symlinks=False):
+                    return name + " is not a plain file (a pipe, a device or a socket): a theme holds plain files and folders only"
+    return ""
+
+
+def _text(folder, name, limit):
+    """The text of theme.json or theme.css, as UTF-8. Raises Refused when it is not a plain file of
+    at most limit bytes.
+
+    Opened without following a link and without waiting (opening a pipe the ordinary way waits for
+    somebody to write to it, for ever), read only once it is known to be a plain file, and never past
+    limit: a file's size is asked of the open file, not of its name, and the read stops at the limit
+    whatever the size said."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(os.path.join(folder, name), flags)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise Refused(name + " is a link: a theme holds plain files and folders only") from None
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused(name + " is not a plain file")
+        if st.st_size > limit:
+            raise Refused(name + " is too big")
+        parts, got = [], 0
+        while got <= limit:
+            chunk = os.read(fd, min(65536, limit + 1 - got))
+            if not chunk:
+                break
+            parts.append(chunk)
+            got += len(chunk)
+    finally:
+        os.close(fd)
+    if got > limit:
+        raise Refused(name + " is too big")
+    return b"".join(parts).decode("utf-8")
 
 
 def _file(folder, value):
@@ -225,31 +304,40 @@ def _folders():
 def _read(theme_id, folder):
     """(theme, "") for one theme folder, or (None, why not). The stylesheet is read as strict UTF-8:
     a file in another encoding is an error here, not a second way to read it."""
-    if os.path.getsize(os.path.join(folder, "theme.json")) > MAX_JSON:
-        return None, "theme.json is too big"
-    with open(os.path.join(folder, "theme.json"), encoding="utf-8") as f:
-        raw = json.load(f)
-    theme = clean(theme_id, raw, folder)
-    if not theme:
-        return None, "no theme.css in it, or theme.json is not an object"
-    if os.path.getsize(os.path.join(folder, "theme.css")) > MAX_CSS:
-        return None, "theme.css is too big"
-    with open(os.path.join(folder, "theme.css"), encoding="utf-8", errors="strict", newline="") as f:
-        problem = css_problem(f.read())
+    if os.path.islink(folder):
+        return None, "it is a link, not a folder"
+    problem = tree_problem(folder)
+    if problem:
+        return None, problem
+    try:
+        raw = json.loads(_text(folder, "theme.json", MAX_JSON))
+        theme = clean(theme_id, raw, folder)
+        if not theme:
+            return None, "no theme.css in it, or theme.json is not an object"
+        problem = css_problem(_text(folder, "theme.css", MAX_CSS))
+    except Refused as e:
+        return None, str(e)
     return (None, "theme.css: " + problem) if problem else (theme, "")
 
 
 def installed():
-    """The themes in tv-home/web/themes/, by name. Read again only when a theme.json or theme.css has changed."""
+    """The themes in tv-home/web/themes/, by name. The two files are read again only when one has
+    changed; each folder is looked over every time (tree_problem: a list of names, no file is opened),
+    so a link put into a theme later takes it off the list as well."""
     names = _folders()
     sig = []
     for n in names:
+        folder = os.path.join(THEMES_DIR, n)
         for f in ("theme.json", "theme.css"):
             try:
-                st = os.stat(os.path.join(THEMES_DIR, n, f))
-                sig.append((n, f, st.st_mtime_ns, st.st_size))
+                st = os.lstat(os.path.join(folder, f))
+                sig.append((n, f, st.st_mtime_ns, st.st_size, st.st_mode))
             except OSError:
-                sig.append((n, f, None, None))
+                sig.append((n, f, None, None, None))
+        try:
+            sig.append((n, "link" if os.path.islink(folder) else tree_problem(folder)))
+        except OSError as e:
+            sig.append((n, type(e).__name__))
     with _lock:
         if _cache["sig"] == sig:
             return [dict(t) for t in _cache["list"]]

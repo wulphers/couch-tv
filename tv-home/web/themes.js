@@ -12,9 +12,10 @@
 // (themes.py css_problem): a link to somewhere else would tell a stranger about this TV.
 //
 // A theme can not lock anyone out:
-//   - the picker is drawn in a shadow root, where a theme's stylesheet does not reach;
 //   - Back held for 3 seconds opens the picker from anywhere on the home, so a theme that hides
-//     the Theme button can still be changed;
+//     the Theme button, or the whole page, can still be changed;
+//   - while the picker is open the theme's stylesheet is switched off (mute()), so whatever the
+//     theme does to the page, the picker shows;
 //   - a theme the home could not start with is set aside on this TV and the home starts without it.
 //
 // app.js calls in at these places, and that is all it knows about themes:
@@ -205,12 +206,15 @@
       if (link && gen.nextSibling !== link) D.head.insertBefore(gen, link);   // the theme's own rules come after, so they win
       setClasses(th);
       setVideo(th);
+      mute();
       if (done) done();
     }
     if (!th) { swap(null); return; }
     var link = D.createElement("link"), finished = false;
     function fin() { if (finished) return; finished = true; if (cur === th.id) swap(link); else if (link.parentNode) link.parentNode.removeChild(link); }
     link.rel = "stylesheet";
+    link.setAttribute("data-couch-theme", "");
+    if (open) link.setAttribute("media", "not all");   // the picker is open: mute() below
     link.href = th.dir + th.css;   // always themes/<id>/theme.css: the id and the name are checked above, the stylesheet by the bridge
     link.onload = fin; link.onerror = fin;
     setTimeout(fin, 1500);   // a stylesheet that never answers does not hold the home back
@@ -340,8 +344,8 @@
   }
   function any() { return list().length > 0; }
 
-  // The picker lives in a shadow root: a theme's stylesheet does not reach in, so no theme can
-  // restyle or hide it. Its host carries its few styles inline and important, for the same reason.
+  // The picker lives in a shadow root, and its host carries its few styles inline and important: a
+  // stylesheet does not reach in to restyle it. That alone does not keep it in sight, see mute().
   var STYLE = [
     ":host { all: initial; }",
     ".thp { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; background: rgba(8, 9, 12, 0.86); color: #fff; font-family: Inter, system-ui, sans-serif; }",
@@ -394,6 +398,18 @@
     Object.keys(HOST).forEach(function (k) { box.style.setProperty(k, HOST[k], "important"); });
     box.style.setProperty("display", show ? "block" : "none", "important");
     return (box.shadowRoot || box).querySelector(".thp");
+  }
+  // While the picker is open the theme's stylesheet is switched off, all of it, and it goes back on
+  // when the picker closes. A stylesheet styles the whole page, so a theme can put the picker out of
+  // sight without touching it: hide <body> or <html>, make them see-through, move them off the
+  // screen, shrink the page's font size (the picker is drawn in rem). No list of locked properties
+  // on the picker covers every way. With its stylesheet off, no theme has a say in whether the
+  // picker shows, so holding Back always gets somebody out of a theme that went wrong.
+  function mute() {
+    var links = D.querySelectorAll("link[data-couch-theme]");
+    for (var i = 0; i < links.length; i++) {
+      if (open) links[i].setAttribute("media", "not all"); else links[i].removeAttribute("media");
+    }
   }
   function node(cls, text) {
     var n = D.createElement("div");
@@ -450,6 +466,7 @@
   function openPicker() {
     if (!H || !any() || open || restarting) return;
     open = true;
+    mute();
     at = Math.max(0, [""].concat(list().map(function (th) { return th.id; })).indexOf(chosen(whoNow())));
     draw();
     wake();
@@ -457,6 +474,7 @@
   function shut() {
     if (!open) return;
     open = false;
+    mute();
     clearTimeout(idleTimer);
     var box = host(false);
     while (box && box.firstChild) box.removeChild(box.firstChild);

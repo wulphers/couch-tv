@@ -10,7 +10,9 @@ anyone out. Skipped when Playwright or its Chromium is not installed:
 """
 import json
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -218,6 +220,89 @@ class ThemesOnTheHome(unittest.TestCase):
         # a short press of Back does not open it
         self.press("Escape", 400)
         self.assertFalse(self.state()["open"])
+
+    # Stylesheets that put the picker out of sight without touching it, and three that go for its box
+    # with properties nothing locks. Each one passes the bridge's check, as it should: a theme may
+    # style the whole page. What keeps the picker in sight is that the theme's stylesheet is off
+    # while the picker is open (themes.js mute()).
+    OUT_OF_SIGHT = [
+        ("body-gone", "html.themed body { display: none !important; }"),
+        ("body-clear", "html.themed body { opacity: 0 !important; }"),
+        ("body-away", "html.themed body { transform: translateX(300vw) !important; }"),
+        ("page-gone", "html.themed { display: none !important; }"),
+        ("page-tiny", "html.themed { font-size: 0.01px !important; }"),
+        ("box-skipped", "html.themed #theme-pick { content-visibility: hidden !important; }"),
+        ("box-shrunk", "html.themed #theme-pick { scale: 0 !important; }"),
+        ("box-away", "html.themed #theme-pick { translate: 300vw 0 !important; }"),
+    ]
+    SEEN = """() => { const h = document.getElementById('theme-pick'), r = h && h.shadowRoot, t = r && r.querySelector('.thp-title'), c = r && r.querySelector('.thp-card.thp-focus');   // the card the picker opened on
+      if (!c || !t) return null;
+      const b = c.getBoundingClientRect(), how = { checkOpacity: true, checkVisibilityCSS: true };
+      const top = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+      return { drawn: c.checkVisibility(how) && t.checkVisibility(how), on_screen: b.x >= 0 && b.y >= 0 && b.right <= innerWidth && b.bottom <= innerHeight,
+        full_size: b.width > 300 && b.height > 200 && parseFloat(getComputedStyle(t).fontSize) > 30, on_top: top ? top.id : null,
+        stylesheet: [...document.querySelectorAll('link[data-couch-theme]')].map(l => l.media) }; }"""
+
+    def test_a_theme_that_hides_the_whole_page_does_not_hide_the_picker(self):
+        folder = tempfile.mkdtemp(prefix="couchtv-themes-hide-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        folders = list(EXAMPLES)
+        for name, css in self.OUT_OF_SIGHT:
+            d = os.path.join(folder, name)
+            os.mkdir(d)
+            with open(os.path.join(d, "theme.json"), "w", encoding="utf-8") as f:
+                json.dump({"name": name}, f)
+            with open(os.path.join(d, "theme.css"), "w", encoding="utf-8") as f:
+                f.write(css)
+            folders.append(d)
+        listed = tool.listed(folders)
+        self.assertEqual(len(listed["list"]), len(folders), "every one of these stylesheets passes the bridge's check")
+        with tool.serve(folders) as base:
+            for i, (name, css) in enumerate(self.OUT_OF_SIGHT):
+                with self.subTest(theme=name):
+                    ctx = self.browser.new_context(viewport={"width": 1920, "height": 1080})
+                    try:
+                        ctx.add_init_script("window.COUCH_THEMES = " + json.dumps(dict(listed, default=name)) + ";")
+                        page = ctx.new_page()
+                        errors = []
+                        page.on("pageerror", lambda e: errors.append(str(e)))
+                        page.goto(base + HOME + "&reset=1", wait_until="networkidle")
+                        page.wait_for_function("window.CouchThemes && CouchThemes.current() === %s && !document.documentElement.classList.contains('th-wait')" % json.dumps(name))
+                        page.wait_for_timeout(500)
+                        self.assertEqual(page.evaluate("[...document.querySelectorAll('link[data-couch-theme]')].map(l => l.media)"), [""], "the theme is on")
+                        if i < 2:   # the way in a person has: Back held for three seconds, then let go
+                            page.keyboard.down("Escape")
+                            page.wait_for_timeout(3200)
+                            page.keyboard.up("Escape")
+                        else:       # the same picker, without the wait
+                            page.evaluate("CouchThemes.open()")
+                        page.wait_for_timeout(400)
+                        self.assertTrue(page.evaluate("CouchThemes.isOpen()"))
+                        self.assertEqual(page.evaluate(self.SEEN), {"drawn": True, "on_screen": True, "full_size": True, "on_top": "theme-pick",
+                                                                    "stylesheet": ["not all"]})
+                        # Back closes it and the theme is as it was, for better or worse
+                        page.keyboard.press("Escape")
+                        page.wait_for_timeout(300)
+                        self.assertEqual(page.evaluate("[CouchThemes.isOpen(), CouchThemes.current(), [...document.querySelectorAll('link[data-couch-theme]')].map(l => l.media)]"),
+                                         [False, name, [""]])
+                        # and from the picker, No theme: the home is back
+                        page.evaluate("CouchThemes.open()")
+                        page.wait_for_timeout(300)
+                        for _ in range(16):
+                            if page.evaluate("document.getElementById('theme-pick').shadowRoot.querySelector('.thp-card.thp-focus').getAttribute('data-id')") == "":
+                                break
+                            page.keyboard.press("ArrowLeft")
+                            page.keyboard.press("ArrowUp")
+                            page.wait_for_timeout(60)
+                        page.keyboard.press("Enter")
+                        page.wait_for_timeout(600)
+                        back = page.evaluate("""() => ({ theme: CouchThemes.current(), sheets: document.querySelectorAll('link[data-couch-theme]').length,
+                          home: document.getElementById('grid').checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+                          font: parseFloat(getComputedStyle(document.documentElement).fontSize) })""")
+                        self.assertEqual(back, {"theme": "", "sheets": 0, "home": True, "font": 16})
+                        self.assertEqual(errors, [])
+                    finally:
+                        ctx.close()
 
     def test_a_theme_the_home_can_not_start_with_is_set_aside(self):
         # a script error while the home starts with Mono on (its home settings make it a watched start)

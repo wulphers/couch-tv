@@ -21,7 +21,9 @@ bridge is off; only its video does not.
 - **Switch person, switch theme.** Picking another person (on the TV, the phone, or another TV)
   puts their theme on. Someone who has not chosen gets the house default, if there is one.
 - **A way in that no theme can take away.** Hold **Back** for three seconds on the home and let
-  go: the picker opens. The picker itself is drawn where a theme's stylesheet does not reach.
+  go: the picker opens. While the picker is open the theme's stylesheet is switched off, all of it,
+  so a theme that has hidden the whole page has not hidden the picker. It goes back on when the
+  picker closes.
 - A theme that only has a stylesheet goes on at once. One that also changes home settings, or the
   look, starts the home again (about as long as changing the look does).
 - If the home can not start with a theme (a script error in the first seconds), that TV sets the
@@ -46,6 +48,12 @@ tv-home/web/themes/ember/        the folder's name is the theme's id: a-z, 0-9 a
   preview.jpg                    the picture the picker shows (scripts/theme.py makes it)
   icons/…  fonts/…  loop.webm    whatever the stylesheet and theme.json name, up to three folders deep
 ```
+
+**Plain files and folders only.** A theme folder with a link in it (a symlink), a pipe or a device
+is left out whole, whether or not anything names that file: a link would stand for a file kept
+somewhere else, and the bridge serves what a link points to. Folders go three deep at most, and a
+theme has at most 500 files and folders. The bridge looks every theme's folder over each time it
+lists the themes, so a link put in later takes the theme off the list too.
 
 ### theme.json
 
@@ -205,7 +213,11 @@ TV's saved copy, each by wrapping the one function of `server.py` or `config.py`
 - Load anything from outside its folder (see `theme.css` above).
 - Change what the home does: which apps there are, who the people are, the weather's place, the
   language, any address. `home` only takes the keys in the table.
-- Hide the picker, or stop Back held for three seconds from opening it.
+- Keep anyone in it. A stylesheet can hide the whole page, the Theme button included; Back held
+  for three seconds still opens the picker, and the picker shows, because the theme's stylesheet
+  is off for as long as the picker is open.
+- Stand for a file outside its folder: a folder with a link, a pipe or a device in it is no theme.
 
-A theme can still make the home hard to use (white text on white, a dock moved off the screen).
-Look at a theme before installing it, as you would any file from someone else.
+A theme can still make the home hard to use (white text on white, a dock moved off the screen, a
+black page until someone holds Back). Look at a theme before installing it, as you would any file
+from someone else.
